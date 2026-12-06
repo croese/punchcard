@@ -366,7 +366,7 @@ Checked 2026-12-06 with the Simple API (`/simple/<name>/`). The JSON API returns
 | `punchcard` | held (quarantined) | Optional PEP 541 request; see `RELEASING.md` |
 | `punch-card` | blocked | Too similar to `punchcard` |
 | `punchcard-py`, `punchcards` | taken | — |
-| `pypunchcard` | **free, chosen** | Claim it with a `v0.0.1` release (see `RELEASING.md`) |
+| `pypunchcard` | **ours** | Claimed 2026-12-06 with the `v0.0.1` placeholder release |
 
 ## 13. Open questions (owner to decide; implement the stated default meanwhile)
 

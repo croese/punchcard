@@ -10,6 +10,9 @@ API token is needed.
 
 ## One-time setup
 
+Done on 2026-12-06: the repo, both pending publishers, and the `v0.0.1`
+release that claimed `pypunchcard` on PyPI and TestPyPI. Kept for reference.
+
 1. Create the GitHub repository `croese/punchcard` and push `main` to it. The
    workflows, the PyPI publisher below, and the `[project.urls]` in
    `pyproject.toml` all assume that owner and name.
@@ -51,10 +54,6 @@ run, bump the version first, for example with `uv version 0.0.2rc1`.
 ## Before the first release meant for people to try
 
 Pending items. Remove each one once it's done.
-
-- **Claim the name early.** `pyproject.toml` is at `0.0.1` for this. After
-  the one-time setup, release `v0.0.1`, even before milestone 1, so nobody
-  else takes `pypunchcard`.
 
 - **Optional: request `punchcard` under PEP 541.** The bare name is held by a
   quarantined project with no files. A name request at
