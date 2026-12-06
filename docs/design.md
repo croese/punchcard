@@ -35,6 +35,7 @@ Target users are application developers who work with bank, payroll, insurance, 
 | Decision | Choice | Rationale |
 |---|---|---|
 | Model base | Standard `dataclasses` + `typing.Annotated` metadata | Lightweight, zero deps, familiar |
+| Declaring a record | Subclass `Record` with a `layout=` class argument; no decorators | One line, and type checkers see the dataclass `__init__` and typed `parse`/`read`/… (PEP 681 `dataclass_transform`). A decorator can't add methods mypy can see. |
 | Fixed-width positions | **1-based, inclusive** `start`, `end` | Matches vendor specs; no mental translation |
 | Fixed-width layout | **Explicit positions on every field** | Gaps and overlaps are visible and checkable; no silent drift |
 | Delimited field order | Dataclass field order by default; header name override available | Matches the common case with minimal boilerplate |
@@ -47,17 +48,15 @@ Target users are application developers who work with bank, payroll, insurance, 
 ### 5.1 Defining records
 
 ```python
-from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from typing import Annotated
 
-from punchcard import record, Fixed, Delimited, Field
+from punchcard import Delimited, Field, Fixed, Record
 
 
-@record(Fixed(length=94))
-@dataclass(kw_only=True)  # kw_only lets a defaulted const field come first, in spec order
-class Detail:
+# kw_only lets a defaulted const field come first, in spec order
+class Detail(Record, layout=Fixed(length=94), kw_only=True):
     record_type: Annotated[str, Field(1, 1, const=True)] = "6"
     account: Annotated[str, Field(2, 17)]
     amount: Annotated[Decimal, Field(18, 27, implied_decimals=2, align="right", pad="0")]
@@ -66,19 +65,31 @@ class Detail:
     memo: Annotated[str | None, Field(58, 94)] = None
 
 
-@record(Delimited(sep="|", header=True))
-@dataclass
-class Customer:
+class Customer(Record, layout=Delimited(sep="|", header=True)):
     id: int
     name: str
     signup: Annotated[date, Field(fmt="%m/%d/%Y")]
     email: Annotated[str | None, Field(column="E-Mail")] = None
 ```
 
-- `@record(layout)` must wrap a dataclass. Apply it **above** `@dataclass`. As a convenience, if the class is not yet a dataclass, `@record` applies `dataclass` itself.
+- **Subclassing `Record` is the only way to declare a record.** There is no `@record` decorator. `Record` is marked with `typing.dataclass_transform` (PEP 681), and its `__init_subclass__` turns each subclass into a dataclass and compiles its schema. Type checkers therefore see the generated `__init__`, and the classmethods `parse`, `format`, `read` and `write` are typed with `Self` (so `Detail.parse(...)` is a `Detail`).
+- `layout=` is **required**. Every other class argument is passed through to `dataclasses.dataclass` (`kw_only`, `frozen`, `slots`, `order`, `eq`, …).
+- Don't apply `@dataclass` to a record class: `Record` already does. Document this; detecting it is not required.
+- A subclass of a record class is itself a record and must pass its own `layout=` (it may reuse the parent's). Fields are inherited following normal dataclass rules.
 - Fields without `Annotated[..., Field(...)]` are allowed **only for `Delimited`**, with default options.
-- `@record` validates the schema **at class-definition time** (see §8) and raises `SchemaError` on problems.
-- The compiled schema is stored on the class as `__punchcard_schema__`. That attribute is internal; nothing outside the library depends on its shape.
+- The schema is validated **at class-definition time** (see §8). Problems raise `SchemaError`.
+- **Reserved names:** `parse`, `format`, `read` and `write` (and any other attribute `Record` defines) can't be used as field names. Using one is a `SchemaError`. Call this out in user docs: `format` is a plausible field name, so suggest `format_code` or similar.
+
+**Inspecting a schema.** `schema_of(cls) -> Schema[T]` is the public way to look at a record class's compiled layout. It is a module-level function, like `dataclasses.fields()`, so it adds no names to record classes. It raises `TypeError` for a class that isn't a record. The public members of `Schema` are:
+
+| Member | Meaning |
+|---|---|
+| `record_type` | The record class |
+| `layout` | The `Fixed` or `Delimited` instance |
+| `length` | Fixed: record length (declared, or derived from `max(end)`). Delimited: `None` |
+| `gaps()` | Fixed: column ranges no field covers, 1-based inclusive, in order. Delimited: `[]` |
+
+Everything else on `Schema`, and where it is stored on the class, is internal.
 
 ### 5.2 `Field(...)` options
 
@@ -96,8 +107,8 @@ Field(
     true_values: tuple[str, ...] = ("Y", "1", "T", "TRUE"),   # bool only, case-insensitive
     false_values: tuple[str, ...] = ("N", "0", "F", "FALSE"),
     null_values: tuple[str, ...] = ("",),   # after stripping; Optional fields only: maps to None
-    strip: bool = True,            # strip pad chars on read (Fixed) / whitespace (Delimited)
-    const: bool = False,           # value must equal the dataclass default on read
+    strip: bool = True,            # Fixed: strip pad chars on the padded side only; Delimited: whitespace
+    const: bool = False,           # value must equal the dataclass default, on read and on write
     converter: Converter | None = None,  # custom; overrides built-in conversion
 )
 ```
@@ -106,6 +117,7 @@ Rules:
 - In a `Fixed` record, `start` and `end` are **required** on every field.
 - In a `Delimited` record, `start`, `end`, `align`, and `pad` are **forbidden**.
 - Positional `Field(1, 1)` means `start=1, end=1`.
+- **Stripping (Fixed):** only the padded side is stripped: trailing pad for left-aligned fields, leading pad for right-aligned ones. Leading spaces in left-aligned text survive, which round trips need.
 
 ### 5.3 Layouts
 
@@ -133,12 +145,12 @@ Delimited(
 ### 5.4 Reading
 
 ```python
-Customer.read(source, *, encoding="utf-8", errors="raise") -> Iterator[Customer]
+Customer.read(source, *, encoding="utf-8", errors="raise", skip_blank=True) -> RecordReader[Customer]
 Customer.parse(line: str, *, line_no: int | None = None) -> Customer
 ```
 
 - `source`: `str | os.PathLike | TextIO | Iterable[str]`. Paths are opened and closed by the library. File objects and iterables are not closed.
-- The returned iterator is **lazy**. When it reads from a path, it also works as a context manager so early exit closes the file:
+- The result is a `RecordReader[T]`: a **lazy** `Iterator[T]` that is **always** a context manager, whatever the source. Closing it (or leaving the `with` block) closes the file only if punchcard opened it from a path; for a file or iterable you passed in, closing does nothing. Use `with` to close the file on early exit:
   ```python
   with Customer.read("c.psv") as rows:
       first = next(rows)
@@ -198,9 +210,13 @@ Built-in converters, selected from the field's annotated type (after unwrapping 
 | `enum.Enum` subclass | by **value** (str/int coerced) | `.value` | — |
 | `Literal[...]` | must be one of the literals | as-is | — |
 
+**Number text.** Numeric fields accept ASCII digits only, plus a single `.` for `Decimal`/`float` without `implied_decimals`, and a sign only as `signed=` allows. Reject everything else that Python's own parsers would accept: Unicode digits (`"١٢"`), underscores (`"1_000"`), exponents, and inner whitespace. Until signs land in milestone 3, numeric fields are unsigned.
+
+**Years.** With `%Y` in `fmt`, only years 1000–9999 are supported: `strftime` writes years below 1000 differently by platform (`"0999"` on macOS, `"999"` on Linux). ISO formatting (no `fmt`) always writes four digits.
+
 **Null handling.** `null_values` applies **only to Optional fields** (`T | None`):
 
-- **Optional field:** a stripped value in `null_values` reads as `None`. On write, `None` becomes an empty field (Delimited) or an all-`pad` field (Fixed).
+- **Optional field:** a stripped value in `null_values` reads as `None`; in a Fixed record, a field that is entirely spaces is also `None`, whatever its `pad`. On write, `None` becomes an empty field (Delimited) or **all spaces** (Fixed), **not** the `pad` character: an all-zero `pad="0"` field would read back as `0`.
 - **Required `str` field:** a blank value reads as `""`. Blank text is ordinary data (empty memo, no middle initial), not an error. `null_values` is not consulted, so a literal `"NULL"` in a required `str` field reads as `"NULL"`. On write, `""` becomes an empty field or an all-`pad` field.
 - **Any other required field** (`int`, `Decimal`, `date`, `bool`, …): a blank value uses the dataclass default if there is one, and is otherwise a `ParseError`. There is no sensible value to invent.
 
@@ -241,12 +257,14 @@ PunchcardError                 (base)
 ParseError: line 1043, field 'amount' (cols 18-27): could not parse '00012A4567' as Decimal
 ```
 
+If the record's `__post_init__` raises `ValueError` while parsing, it becomes a `ParseError` with the line number (and `field=None`), so validation in user code reports where the bad line is. Other exceptions propagate unchanged.
+
 The `errors=` option on `read`:
 - `"raise"` (default): raise the first error.
 - `"skip"`: drop bad lines. Errors are still recorded on `iterator.errors: list[ParseError]` for inspection afterwards.
 - `"collect"`: parse everything, then raise one `ErrorGroup` at the end if any line failed. Valid records are still available on `iterator.records`. Document the memory cost.
 
-## 8. Schema validation (at `@record` time)
+## 8. Schema validation (at class definition)
 
 `SchemaError` if any of these hold:
 
@@ -256,8 +274,12 @@ The `errors=` option on `read`:
 - `implied_decimals > 0` on any type other than `Decimal` (including `int` and `float`).
 - `fmt` on a non-temporal type.
 - Unsupported type annotation with no `converter`.
+- A field named `parse`, `format`, `read`, `write`, or any other attribute `Record` defines.
+- A `Record` subclass without `layout=`, or with something that isn't a layout.
 
-**Gaps** between fixed-width fields are **allowed** (filler is common in real specs). They are ignored on read and written with `Fixed.fill`. Expose `schema.gaps() -> list[tuple[int, int]]` so users and tests can confirm the gaps they expect.
+The implementation may add further checks that catch definite mistakes. Each extra check needs a test and a clear message.
+
+**Gaps** between fixed-width fields are **allowed** (filler is common in real specs). They are ignored on read and written with `Fixed.fill`. `schema_of(cls).gaps()` (§5.1) lets users and tests confirm the gaps they expect.
 
 ## 9. Package layout
 
@@ -279,7 +301,7 @@ punchcard/
     py.typed
     fields.py               # Field, field metadata extraction
     layouts.py              # Fixed, Delimited
-    record.py               # @record decorator, compiled schema, read/parse/write/format bindings
+    record.py               # Record base class, schema_of, compiled Schema
     multirecord.py          # MultiRecord, RawLine
     converters/
       __init__.py           # registry + type -> converter resolution
@@ -337,19 +359,19 @@ uv add --optional pydantic pydantic
 
 ## 10. Testing requirements
 
-- **Round-trip property tests (Hypothesis):** for generated instances of representative record classes, `parse(format(obj)) == obj`. For generated valid lines, `format(parse(line)) == line`.
+- **Round-trip property tests (Hypothesis):** for generated instances of representative record classes, `parse(format(obj)) == obj`. For generated valid lines, `format(parse(line)) == line`. Keep generated dates within years 1000–9999 for `%Y` formats (§6).
 - Every row of the §6 conversion table has read and write tests, including null, overflow, and sign cases.
 - Null handling (§6): blank Optional field → `None`; blank required `str` → `""`; blank required non-`str` → default if present, else `ParseError`; a value in `null_values` on a required `str` is read literally.
 - Overpunch: all 20 sign characters, both directions.
 - Every §8 validation rule has a test that asserts `SchemaError` and checks its message.
 - Error messages: snapshot-style tests for `str(ParseError)`.
 - Streaming: read a generated 1M-line file and assert memory stays bounded (use `tracemalloc` and a generous threshold; mark it `slow`).
-- `uv run mypy` passes (strict, over `src` and `tests`). Include a `tests/typing_check.py` that verifies `Customer.read(...)` is typed `Iterator[Customer]`.
+- `uv run mypy` passes (strict, over `src` and `tests`). Include a `tests/typing_check.py` that uses `assert_type` to verify: `Customer.read(...)` is a `RecordReader[Customer]` that iterates as `Customer`; `Customer.parse(...)` is a `Customer`; and the generated `__init__` is checked (a missing required argument is a type error, verified with `# type: ignore[call-arg]` under `warn_unused_ignores`).
 - Coverage target: ≥ 95% line coverage on `src/`.
 
 ## 11. Milestones
 
-1. **Core fixed-width:** `Field`, `Fixed`, `@record`, schema validation, str/int/Decimal/date converters, `parse`/`format`/`read`/`write`, errors with `errors="raise"`.
+1. **Core fixed-width:** `Field`, `Fixed`, `Record`, `schema_of`, schema validation, str/int/Decimal/date converters, `parse`/`format`/`read`/`write`, errors with `errors="raise"`.
 2. **Delimited:** `Delimited` layout, header handling, quoting via `csv`.
 3. **Completeness:** remaining converters (bool, enum, Literal, float, time, datetime, signs, overpunch), custom converters, `errors="skip"|"collect"`, `MultiRecord`.
 4. **Polish:** README with a NACHA-style worked example (logo from `logo/punchcard-logo.svg` at the top), docs for every option, optional `punchcard.pydantic` adapter behind an extra (`pip install pypunchcard[pydantic]` for users), and the first PyPI release.
@@ -377,7 +399,6 @@ Checked 2026-12-06 with the Simple API (`/simple/<name>/`). The JSON API returns
 
 ## 13. Open questions (owner to decide; implement the stated default meanwhile)
 
-1. Should `@record` auto-apply `@dataclass` or require it explicitly? **Default: auto-apply if absent.**
-2. Should `Fixed(on_short=...)` default to `"pad"` or `"error"`? Many real files trim trailing spaces, so **default `"pad"`**.
-3. Should `const` mismatches in `MultiRecord` be redundant with the discriminator? **Default: still enforced.**
-4. Should there be a `slots=True` default for generated dataclasses? **Default: no; respect the user's dataclass options.**
+1. Should `Fixed(on_short=...)` default to `"pad"` or `"error"`? Many real files trim trailing spaces, so **default `"pad"`**.
+2. Should `const` mismatches in `MultiRecord` be redundant with the discriminator? **Default: still enforced.**
+3. Should record classes default to `slots=True`? **Default: no; users pass `slots=True` as a class argument if they want it.**
