@@ -451,6 +451,10 @@ class Record:
     `dataclasses.dataclass`. Don't also apply ``@dataclass``. The schema is
     validated when the class is defined, and problems raise `SchemaError`.
 
+    ``slots=True`` and ``weakref_slot=True`` are not supported and raise
+    `SchemaError`: dataclasses implements them by creating a new class, and a
+    class cannot be replaced while it is being created.
+
     Type checkers see the generated ``__init__`` (PEP 681), and `parse`, `format`,
     `read` and `write` are typed with the subclass: ``Detail.parse(line)`` is a
     ``Detail``. These names, and any other public attribute of `Record`, cannot be
