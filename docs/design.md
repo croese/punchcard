@@ -1,0 +1,370 @@
+<p align="center"><img src="../logo/punchcard-logo.svg" alt="punchcard" width="480"></p>
+
+# punchcard — Design Document
+
+> **Name:** `punchcard`, chosen by the owner. Unclaimed on PyPI as of 2026-12-06. See [Naming](#12-naming).
+
+## 1. Summary
+
+`punchcard` is a dependency-free Python library for **reading and writing flat files**, both **delimited** (CSV, TSV, pipe, etc.) and **fixed-width**. Records map to **typed Python dataclasses**. One class definition drives parsing and formatting in both directions. Files that mix several record types (header / detail / trailer) are first-class.
+
+Target users are application developers who work with bank, payroll, insurance, EDI-like, mainframe, and vendor export files. They currently hand-roll string slicing and type conversion.
+
+## 2. Goals
+
+1. **One model, both directions.** The same class reads a line into an object and formats an object back into an identical line (round-trip safe).
+2. **Delimited and fixed-width** behind one consistent API.
+3. **Specs translate directly.** Fixed-width positions are **1-based and inclusive**, matching how vendor specs are written, so you can copy `Columns 18–27` straight from a PDF.
+4. **Multi-record files.** A discriminator field selects the record class for each line.
+5. **Streaming.** Reading is lazy (one line at a time); writing accepts any iterable. Multi-GB files must work in constant memory.
+6. **Precise errors.** Every failure reports line number, field name, column range, raw text, and reason.
+7. **Zero runtime dependencies.** Standard library only. Python **3.12+**.
+8. **Fully typed.** Ships `py.typed`; public API passes `mypy --strict`.
+
+## 3. Non-goals (v1)
+
+- DataFrame integration (users can call `pandas.DataFrame(records)` themselves).
+- Schema inference from sample files.
+- COBOL copybook import (candidate for v2).
+- Binary / packed-decimal (COMP-3) fields (candidate for v2).
+- Pydantic / attrs integration (optional adapter in milestone 4, never a core dependency).
+- Async I/O.
+
+## 4. Locked decisions
+
+| Decision | Choice | Rationale |
+|---|---|---|
+| Model base | Standard `dataclasses` + `typing.Annotated` metadata | Lightweight, zero deps, familiar |
+| Fixed-width positions | **1-based, inclusive** `start`, `end` | Matches vendor specs; no mental translation |
+| Fixed-width layout | **Explicit positions on every field** | Gaps and overlaps are visible and checkable; no silent drift |
+| Delimited field order | Dataclass field order by default; header name override available | Matches the common case with minimal boilerplate |
+| Truncation on write | **Error by default** | Silent truncation corrupts data |
+| Min Python | **3.12** | PEP 695 generics (`class Converter[T]`), built-in `ExceptionGroup`, `typing.override`. 3.10 is end-of-life (Oct 2026) and 3.11 ends Oct 2027, before this library will be mature. Matches the owner's other projects. |
+| Project management | **uv** for environments, dependencies, lockfile, builds, and publishing; `uv_build` backend | One fast tool; reproducible via `uv.lock` |
+
+## 5. Public API
+
+### 5.1 Defining records
+
+```python
+from dataclasses import dataclass
+from datetime import date
+from decimal import Decimal
+from typing import Annotated
+
+from punchcard import record, Fixed, Delimited, Field
+
+
+@record(Fixed(length=94))
+@dataclass(kw_only=True)  # kw_only lets a defaulted const field come first, in spec order
+class Detail:
+    record_type: Annotated[str, Field(1, 1, const=True)] = "6"
+    account: Annotated[str, Field(2, 17)]
+    amount: Annotated[Decimal, Field(18, 27, implied_decimals=2, align="right", pad="0")]
+    effective: Annotated[date, Field(28, 35, fmt="%Y%m%d")]
+    name: Annotated[str, Field(36, 57)]
+    memo: Annotated[str | None, Field(58, 94)] = None
+
+
+@record(Delimited(sep="|", header=True))
+@dataclass
+class Customer:
+    id: int
+    name: str
+    signup: Annotated[date, Field(fmt="%m/%d/%Y")]
+    email: Annotated[str | None, Field(column="E-Mail")] = None
+```
+
+- `@record(layout)` must wrap a dataclass. Apply it **above** `@dataclass`. As a convenience, if the class is not yet a dataclass, `@record` applies `dataclass` itself.
+- Fields without `Annotated[..., Field(...)]` are allowed **only for `Delimited`**, with default options.
+- `@record` validates the schema **at class-definition time** (see §8) and raises `SchemaError` on problems.
+- The compiled schema is stored on the class as `__punchcard_schema__`. That attribute is internal; nothing outside the library depends on its shape.
+
+### 5.2 `Field(...)` options
+
+```python
+Field(
+    start: int | None = None,      # Fixed only: 1-based inclusive
+    end: int | None = None,        # Fixed only: 1-based inclusive; width = end - start + 1
+    *,
+    column: str | None = None,     # Delimited only: header name override
+    fmt: str | None = None,        # date/datetime/time strftime format
+    align: Literal["left", "right"] | None = None,  # Fixed only; default: left for str, right for numbers
+    pad: str | None = None,        # Fixed only; single char; default " " (numbers may set "0")
+    implied_decimals: int = 0,     # Decimal/int: "0001234" with 2 -> Decimal("12.34")
+    signed: Literal["leading", "trailing", "overpunch"] | None = None,
+    true_values: tuple[str, ...] = ("Y", "1", "T", "TRUE"),   # bool only, case-insensitive
+    false_values: tuple[str, ...] = ("N", "0", "F", "FALSE"),
+    null_values: tuple[str, ...] = ("",),   # after stripping; maps to None for Optional fields
+    strip: bool = True,            # strip pad chars on read (Fixed) / whitespace (Delimited)
+    const: bool = False,           # value must equal the dataclass default on read
+    converter: Converter | None = None,  # custom; overrides built-in conversion
+)
+```
+
+Rules:
+- In a `Fixed` record, `start` and `end` are **required** on every field.
+- In a `Delimited` record, `start`, `end`, `align`, and `pad` are **forbidden**.
+- Positional `Field(1, 1)` means `start=1, end=1`.
+
+### 5.3 Layouts
+
+```python
+Fixed(
+    length: int | None = None,     # expected record length; None = derive from max(end)
+    fill: str = " ",               # char written into gaps between fields
+    on_short: Literal["error", "pad"] = "pad",   # line shorter than length on read
+    on_long: Literal["error", "ignore"] = "error",
+)
+
+Delimited(
+    sep: str = ",",
+    quotechar: str | None = '"',
+    escapechar: str | None = None,
+    quoting: Literal["minimal", "all", "nonnumeric", "none"] = "minimal",
+    header: bool = False,          # read: expect & validate header; write: emit header
+    header_match: Literal["exact", "names", "ignore"] = "names",
+    extra_columns: Literal["error", "ignore"] = "error",
+)
+```
+
+`Delimited` should be implemented on top of the standard `csv` module (a custom `csv.Dialect` built from these options). Do not write a hand-rolled quote parser.
+
+### 5.4 Reading
+
+```python
+Customer.read(source, *, encoding="utf-8", errors="raise") -> Iterator[Customer]
+Customer.parse(line: str, *, line_no: int | None = None) -> Customer
+```
+
+- `source`: `str | os.PathLike | TextIO | Iterable[str]`. Paths are opened and closed by the library. File objects and iterables are not closed.
+- The returned iterator is **lazy**. When it reads from a path, it also works as a context manager so early exit closes the file:
+  ```python
+  with Customer.read("c.psv") as rows:
+      first = next(rows)
+  ```
+- Line endings (`\n`, `\r\n`, `\r`) are stripped before parsing a fixed-width line. Delimited parsing uses `newline=""` as the `csv` module requires.
+- Blank lines: skipped by default. Configurable via `skip_blank: bool = True` on `read`.
+
+### 5.5 Writing
+
+```python
+Customer.write(dest, records: Iterable[Customer], *, encoding="utf-8", newline="\n") -> int  # rows written
+Customer.format(obj: Customer) -> str   # single line, no terminator
+```
+
+- `dest`: path or writable `TextIO`.
+- Fixed-width output is always exactly `length` characters (gaps filled with `Fixed.fill`).
+- A value that does not fit its width raises `FormatError`. There is no silent truncation. An opt-in `Field(..., truncate=True)` may be added later; not in v1.
+
+### 5.6 Multi-record files
+
+```python
+from punchcard import MultiRecord
+
+ach = MultiRecord(
+    discriminator=Field(1, 1),  # Fixed: position; Delimited: Field(column=...) or index=0
+    types={"1": FileHeader, "5": BatchHeader, "6": Detail, "8": BatchControl, "9": FileControl},
+    on_unknown="error",  # or "skip" | "raw" (yields RawLine(line_no, text))
+)
+
+for rec in ach.read("payments.ach"):
+    match rec:
+        case Detail(amount=a):
+            total += a
+        case FileControl():
+            ...
+
+ach.write("out.ach", records)  # dispatches by type(obj)
+```
+
+- Every class in `types` must share the same layout kind (all `Fixed` or all `Delimited`). Fixed lengths may differ only if each class declares its own `length`.
+- The discriminator value is read raw (stripped) and looked up in `types`. That class then parses the full line.
+- On write, each object is formatted by its own class. A type not in `types` raises `FormatError`.
+- **Out of scope for v1:** structural validation (e.g. "trailer must follow details"), and grouping records into nested batches. Note both as v2 ideas.
+
+## 6. Type conversion
+
+Built-in converters, selected from the field's annotated type (after unwrapping `Optional` / `X | None`):
+
+| Type | Read | Write | Relevant options |
+|---|---|---|---|
+| `str` | as-is (after strip) | as-is | `strip`, `align`, `pad` |
+| `int` | `int(text)` | `str(v)` | `signed`, `implied_decimals` (error if non-zero) |
+| `Decimal` | exact parse | exact, fixed digits when `implied_decimals > 0` | `implied_decimals`, `signed` |
+| `float` | `float(text)` | `repr`-style shortest form | `implied_decimals`, `signed` |
+| `bool` | membership in true/false values | first of `true_values` / `false_values` | `true_values`, `false_values` |
+| `date` / `datetime` / `time` | `strptime(fmt)`; ISO if no `fmt` | `strftime(fmt)`; ISO if no `fmt` | `fmt` |
+| `enum.Enum` subclass | by **value** (str/int coerced) | `.value` | — |
+| `Literal[...]` | must be one of the literals | as-is | — |
+
+**Null handling.** For `T | None` fields, a stripped value in `null_values` becomes `None`. On write, `None` becomes an empty field (Delimited) or an all-`pad` field (Fixed). For non-Optional fields, a null value is a `ParseError` unless the dataclass field has a default, in which case the default is used.
+
+**Implied decimals.** `"0001234"` with `implied_decimals=2` → `Decimal("12.34")`. On write, scale exactly and raise `FormatError` if the value has more precision than allowed (no rounding).
+
+**Signs.**
+- `leading` / `trailing`: an explicit `+`/`-` character occupies a position within the field width.
+- `overpunch`: the last digit carries the sign using the standard zoned-decimal mapping (`{`=+0, `A`–`I`=+1..+9, `}`=−0, `J`–`R`=−1..−9). Read accepts plain digits as positive. Write always emits the overpunch character.
+- Unsigned fields reject negative values on write.
+
+**Custom converters.** Use a simple protocol:
+```python
+class Converter[T](Protocol):
+    def parse(self, text: str) -> T: ...
+    def format(self, value: T) -> str: ...
+```
+A converter receives the text **after** strip/null handling and returns the text **before** pad/align. Raising `ValueError` inside a converter becomes a `ParseError` / `FormatError` with full context.
+
+**Unsupported annotation** (e.g. `list[int]`, an arbitrary class without a converter) → `SchemaError` at definition time.
+
+## 7. Errors
+
+```
+PunchcardError                 (base)
+├── SchemaError               definition-time problems
+├── ParseError                read-time problems
+├── FormatError               write-time problems
+└── ErrorGroup                (only from errors="collect")
+```
+
+`ErrorGroup` subclasses both `PunchcardError` and the built-in `ExceptionGroup[ParseError]`, so callers can use either `except PunchcardError` or `except* ParseError`. Override `derive()` so that splitting the group (which `except*` does) keeps it an `ErrorGroup`.
+
+`ParseError` / `FormatError` attributes: `line_no: int | None`, `field: str | None`, `columns: tuple[int, int] | None` (1-based, Fixed), `column_index: int | None` (Delimited), `raw: str | None`, `record_type: type | None`, `reason: str`. The `str()` form is a single readable line:
+
+```
+ParseError: line 1043, field 'amount' (cols 18-27): could not parse '00012A4567' as Decimal
+```
+
+The `errors=` option on `read`:
+- `"raise"` (default): raise the first error.
+- `"skip"`: drop bad lines. Errors are still recorded on `iterator.errors: list[ParseError]` for inspection afterwards.
+- `"collect"`: parse everything, then raise one `ErrorGroup` at the end if any line failed. Valid records are still available on `iterator.records`. Document the memory cost.
+
+## 8. Schema validation (at `@record` time)
+
+`SchemaError` if any of these hold:
+
+- **Fixed:** any field missing `start`/`end`; `start < 1`; `end < start`; two fields' ranges **overlap**; `max(end) > length` when `length` is set; `pad`/`fill` not exactly one character.
+- **Delimited:** any field has `start`/`end`/`align`/`pad`; duplicate `column` names.
+- `const=True` on a field with no default.
+- `implied_decimals > 0` on a non-numeric type, or on `int`.
+- `fmt` on a non-temporal type.
+- Unsupported type annotation with no `converter`.
+
+**Gaps** between fixed-width fields are **allowed** (filler is common in real specs). They are ignored on read and written with `Fixed.fill`. Expose `schema.gaps() -> list[tuple[int, int]]` so users and tests can confirm the gaps they expect.
+
+## 9. Package layout
+
+```
+punchcard/
+  pyproject.toml            # uv_build backend; no runtime deps
+  uv.lock                   # committed
+  .python-version           # 3.12 (lowest supported, so dev catches compat issues)
+  README.md                 # logo + short intro; expand in milestone 4
+  RELEASING.md              # PyPI Trusted Publishing setup and release steps
+  LICENSE                   # MIT
+  docs/
+    design.md               # this document; further docs go here, lowercase names
+  .github/workflows/        # ci.yml (tests on 3.12–3.14, lint, mypy); publish.yml (PyPI/TestPyPI)
+  logo/                     # punchcard-logo.svg + make_logo.py (regenerates the SVG)
+  .vscode/                  # shared editor settings: ruff format-on-save, pytest, mypy
+  src/punchcard/
+    __init__.py             # public re-exports only
+    py.typed
+    fields.py               # Field, field metadata extraction
+    layouts.py              # Fixed, Delimited
+    record.py               # @record decorator, compiled schema, read/parse/write/format bindings
+    multirecord.py          # MultiRecord, RawLine
+    converters/
+      __init__.py           # registry + type -> converter resolution
+      numeric.py            # int, Decimal, float, implied decimals, signs, overpunch
+      temporal.py           # date, datetime, time
+      misc.py               # str, bool, enum, Literal
+    io.py                   # source/dest normalization, lazy reader, line ending handling
+    errors.py
+  tests/
+    test_package.py         # placeholder smoke test; delete once real tests exist
+    test_fixed_read.py
+    test_fixed_write.py
+    test_delimited.py
+    test_multirecord.py
+    test_converters.py
+    test_schema_validation.py
+    test_errors.py
+    test_roundtrip.py       # property-based
+    fixtures/               # small sample files incl. a synthetic NACHA-style file
+```
+
+### 9.1 Tooling (uv)
+
+The project is managed **entirely with [uv](https://docs.astral.sh/uv/)**. Do not use pip, venv, Poetry, Hatch, or tox directly.
+
+**Already done:** the repo was scaffolded with `uv init --lib` and targets Python 3.12. It has the `src/` layout, `py.typed`, the `uv_build` backend, and `dependencies = []`. The dev dependency group (`pytest`, `pytest-cov`, `hypothesis`, `mypy`, `ruff`) and the tool config in `pyproject.toml` are also in place. Start with `uv sync`. Add further dev tools with `uv add --dev <pkg>`.
+
+**Optional extras** (milestone 4):
+```bash
+uv add --optional pydantic pydantic
+```
+
+**Everyday commands:**
+
+| Task | Command |
+|---|---|
+| Create/refresh the environment | `uv sync` |
+| Run tests | `uv run pytest` |
+| Skip slow tests | `uv run pytest -m "not slow"` |
+| Coverage | `uv run pytest --cov=punchcard --cov-report=term-missing` |
+| Type check | `uv run mypy` (strict; checks `src` and `tests`) |
+| Lint and format | `uv run ruff check .` and `uv run ruff format .` |
+| Test on another Python | `uv run --python 3.13 pytest` |
+| Build sdist and wheel | `uv build` |
+| Publish | Create a GitHub release; `publish.yml` uploads via Trusted Publishing (see `RELEASING.md` in the repo root). Never run `uv publish` by hand. |
+
+**Rules:**
+- Commit `uv.lock`. CI runs `uv sync --locked` so a stale lockfile fails the build.
+- Supported Pythons are **3.12–3.14**. CI (`.github/workflows/ci.yml`, already in place) runs pytest on each, plus ruff check, ruff format --check, and mypy. Locally, `uv run --python 3.X pytest` tests one version (uv downloads interpreters as needed).
+- Use 3.12 typing syntax throughout: PEP 695 type parameters (`def f[T](...)`, `class C[T]`, `type Alias = ...`) instead of `TypeVar`, and `@override` on overriding methods. Ruff's `UP` rules flag the old forms.
+- mypy reads its targets from `pyproject.toml` (`files = ["src", "tests"]`), so run plain `uv run mypy`.
+- Configure pytest, mypy, ruff, and coverage in `pyproject.toml` (`[tool.pytest.ini_options]`, `[tool.mypy]`, `[tool.ruff]`, `[tool.coverage]`). No separate config files.
+- Register the `slow` pytest marker in `pyproject.toml`.
+- Set the version in `pyproject.toml` only. Bump it with `uv version --bump patch|minor|major`.
+
+## 10. Testing requirements
+
+- **Round-trip property tests (Hypothesis):** for generated instances of representative record classes, `parse(format(obj)) == obj`. For generated valid lines, `format(parse(line)) == line`.
+- Every row of the §6 conversion table has read and write tests, including null, overflow, and sign cases.
+- Overpunch: all 20 sign characters, both directions.
+- Every §8 validation rule has a test that asserts `SchemaError` and checks its message.
+- Error messages: snapshot-style tests for `str(ParseError)`.
+- Streaming: read a generated 1M-line file and assert memory stays bounded (use `tracemalloc` and a generous threshold; mark it `slow`).
+- `uv run mypy` passes (strict, over `src` and `tests`). Include a `tests/typing_check.py` that verifies `Customer.read(...)` is typed `Iterator[Customer]`.
+- Coverage target: ≥ 95% line coverage on `src/`.
+
+## 11. Milestones
+
+1. **Core fixed-width:** `Field`, `Fixed`, `@record`, schema validation, str/int/Decimal/date converters, `parse`/`format`/`read`/`write`, errors with `errors="raise"`.
+2. **Delimited:** `Delimited` layout, header handling, quoting via `csv`.
+3. **Completeness:** remaining converters (bool, enum, Literal, float, time, datetime, signs, overpunch), custom converters, `errors="skip"|"collect"`, `MultiRecord`.
+4. **Polish:** README with a NACHA-style worked example (logo from `logo/punchcard-logo.svg` at the top), docs for every option, optional `punchcard.pydantic` adapter behind an extra (`uv add punchcard[pydantic]` / `pip install punchcard[pydantic]` for users), and the first PyPI release.
+
+Each milestone should merge with CI green: `uv run pytest`, `uv run mypy`, `uv run ruff check .`, and `uv run ruff format --check .`.
+
+## 12. Naming
+
+The package name is **`punchcard`**, a nod to the fixed-column records this library handles. The import name, distribution name, and repo name are all `punchcard`.
+
+PyPI check on 2026-12-06 (HTTP status from `pypi.org/pypi/<name>/json`):
+
+| Name | Status |
+|---|---|
+| `punchcard` / `punch-card` | 404, unclaimed |
+| `punchcards` | **taken** by an unrelated project |
+
+PyPI's similarity rule covers separators and look-alike characters, not plurals, so `punchcard` should be accepted. Still, **register it early** by releasing `v0.0.1` through the publish workflow before significant work (see `RELEASING.md`). If PyPI refuses it, fall back to `pypunchcard` (also unclaimed) as the distribution name and keep `import punchcard`. In the README, make the difference from `punchcards` clear.
+
+## 13. Open questions (owner to decide; implement the stated default meanwhile)
+
+1. Should `@record` auto-apply `@dataclass` or require it explicitly? **Default: auto-apply if absent.**
+2. Should `Fixed(on_short=...)` default to `"pad"` or `"error"`? Many real files trim trailing spaces, so **default `"pad"`**.
+3. Should `const` mismatches in `MultiRecord` be redundant with the discriminator? **Default: still enforced.**
+4. Should there be a `slots=True` default for generated dataclasses? **Default: no; respect the user's dataclass options.**
