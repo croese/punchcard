@@ -1,4 +1,4 @@
-"""Numeric converters: int and Decimal, with implied decimals.
+"""Numeric converters: int, and Decimal with optional implied decimals (Decimal only).
 
 Milestone 1 fields are unsigned: reading rejects a sign character and writing rejects
 negative values. Explicit signs and overpunch arrive with the `signed` option.

@@ -42,9 +42,10 @@ class TestStr:
     def test_none_writes_as_all_pad(self) -> None:
         assert Text.format(Text("a", "b", "cdef")) == "a     *****bcdef        "
 
-    def test_null_in_required_field_is_a_parse_error(self) -> None:
-        with pytest.raises(ParseError, match=r"field 'left' \(cols 1-6\): no value in '      '"):
-            Text.parse("      ****cdwxyz")
+    def test_blank_required_field_reads_as_empty_and_writes_as_all_pad(self) -> None:
+        rec = Text.parse("      ******wxyz")
+        assert (rec.left, rec.right) == ("", "")
+        assert Text.format(rec) == "      ******wxyz        "
 
     def test_strip_false_keeps_blank_text(self) -> None:
         assert Text.parse("ab    ****cd    ").raw == "    "
@@ -256,3 +257,87 @@ class TestDate:
 
         with pytest.raises(FormatError, match="'2026-12-06' is 10 characters, field width is 8"):
             Short.format(Short(date(2026, 12, 6)))
+
+
+# -- null handling (§6) ----------------------------------------------------------------
+
+
+@record(Fixed())
+@dataclass
+class Nulls(Record):
+    text: Annotated[str, Field(1, 4, null_values=("NULL",))]
+    maybe_text: Annotated[str | None, Field(5, 8, null_values=("", "NULL"))]
+    maybe_int: Annotated[int | None, Field(9, 12)]
+    maybe_date: Annotated[date | None, Field(13, 22)]
+    number: Annotated[int, Field(23, 26)] = 0
+    amount: Annotated[Decimal, Field(27, 30, implied_decimals=2)] = Decimal("9.99")
+    when: Annotated[date, Field(31, 40)] = date(2000, 1, 1)
+
+
+NULLS_FILLED = "abcdefgh  12" + "2026-12-06" + "   1" + "1234" + "2027-01-02"
+
+
+class TestNullHandling:
+    def test_blank_optional_fields_read_as_none(self) -> None:
+        rec = Nulls.parse(" " * 40)
+        assert (rec.maybe_text, rec.maybe_int, rec.maybe_date) == (None, None, None)
+
+    def test_null_value_in_optional_field_reads_as_none(self) -> None:
+        assert Nulls.parse("    NULL").maybe_text is None
+
+    def test_blank_required_str_reads_as_empty(self) -> None:
+        assert Nulls.parse(" " * 40).text == ""
+
+    def test_null_value_in_required_str_is_read_literally(self) -> None:
+        assert Nulls.parse("NULL").text == "NULL"
+
+    def test_blank_required_non_str_uses_the_default(self) -> None:
+        rec = Nulls.parse(" " * 40)
+        assert (rec.number, rec.amount, rec.when) == (0, Decimal("9.99"), date(2000, 1, 1))
+
+    def test_non_blank_values_are_read(self) -> None:
+        assert Nulls.parse(NULLS_FILLED) == Nulls(
+            "abcd", "efgh", 12, date(2026, 12, 6), 1, Decimal("12.34"), date(2027, 1, 2)
+        )
+
+    @pytest.mark.parametrize(
+        ("tp", "line"),
+        [(int, "    "), (Decimal, "    "), (date, " " * 10)],
+    )
+    def test_blank_required_non_str_without_default_is_a_parse_error(
+        self, tp: type, line: str
+    ) -> None:
+        @record(Fixed())
+        @dataclass
+        class Required(Record):
+            x: Annotated[tp, Field(1, len(line))]  # type: ignore[valid-type]
+
+        with pytest.raises(
+            ParseError,
+            match=re.escape(
+                f"field 'x' (cols 1-{len(line)}): no value in {line!r} "
+                "and the field is required (not Optional, no default)"
+            ),
+        ):
+            Required.parse(line)
+
+    def test_null_values_are_ignored_by_required_non_str_fields(self) -> None:
+        @record(Fixed())
+        @dataclass
+        class Counted(Record):
+            n: Annotated[int, Field(1, 4, null_values=("N/A",))] = 0
+
+        with pytest.raises(ParseError, match=r"could not parse ' N/A' as int"):
+            Counted.parse(" N/A")
+        assert Counted.parse("    ").n == 0
+
+    def test_blank_optional_field_not_in_null_values_follows_the_required_rules(self) -> None:
+        @record(Fixed())
+        @dataclass
+        class Custom(Record):
+            text: Annotated[str | None, Field(1, 4, null_values=("N/A",))]
+            n: Annotated[int | None, Field(5, 8, null_values=("N/A",))] = 7
+
+        rec = Custom.parse("     N/A")
+        assert (rec.text, rec.n) == ("", None)
+        assert Custom.parse("N/A ").n == 7

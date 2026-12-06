@@ -84,14 +84,25 @@ def test_blank_const_is_a_mismatch_not_the_default() -> None:
         Detail.parse(detail_line(record_type=" "))
 
 
+def test_blank_non_str_const_is_a_mismatch_not_the_default() -> None:
+    @record(Fixed())
+    @dataclass
+    class Coded(Record):
+        code: Annotated[int, Field(1, 2, const=True)] = field(default_factory=lambda: 42)
+
+    assert Coded.parse("42").code == 42
+    with pytest.raises(ParseError, match="expected constant 42, got '  '"):
+        Coded.parse("  ")
+
+
 def test_default_factory_fills_a_blank_field() -> None:
     @record(Fixed())
     @dataclass
     class Tagged(Record):
         x: Annotated[str, Field(1, 2)]
-        tags: Annotated[str, Field(3, 6)] = field(default_factory=lambda: "none")
+        count: Annotated[int, Field(3, 6)] = field(default_factory=lambda: 5)
 
-    assert Tagged.parse("ab").tags == "none"
+    assert Tagged.parse("ab").count == 5
 
 
 def test_post_init_validation_becomes_a_parse_error() -> None:

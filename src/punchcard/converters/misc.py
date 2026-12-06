@@ -8,6 +8,7 @@ from punchcard.converters.base import BuiltinConverter
 class StrConverter(BuiltinConverter[str]):
     type_name = "str"
     value_type = str
+    blank_is_value = True
 
     @override
     def parse(self, text: str) -> str:

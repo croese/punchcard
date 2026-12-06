@@ -16,6 +16,8 @@ class BuiltinConverter[T](ABC):
     """Values `format` accepts. `accepts` refines this for subclass edge cases."""
     numeric: bool = False
     """Numbers right-align by default and may be zero-padded."""
+    blank_is_value: bool = False
+    """Blank text is a valid value (``""`` for str), even in a required field."""
 
     @abstractmethod
     def parse(self, text: str) -> T: ...

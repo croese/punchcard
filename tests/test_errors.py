@@ -41,9 +41,9 @@ def test_str_field_error_without_line_number() -> None:
 
 
 def test_str_required_field_missing() -> None:
-    error = parse_error(detail_line(account=""), line_no=2)
+    error = parse_error(detail_line(amount=" " * 10), line_no=2)
     assert str(error) == (
-        "line 2, field 'account' (cols 2-17): no value in '                ' "
+        "line 2, field 'amount' (cols 18-27): no value in '          ' "
         "and the field is required (not Optional, no default)"
     )
 

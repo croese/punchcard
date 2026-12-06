@@ -31,7 +31,12 @@ class Field:
     implied_decimals: int = 0
     """Decimal only: ``"0001234"`` with 2 reads as ``Decimal("12.34")``."""
     null_values: tuple[str, ...] = ("",)
-    """Stripped values that mean ``None`` (or the field default)."""
+    """Optional fields only: stripped values that read as ``None``.
+
+    Required fields ignore it. Blank text in a required ``str`` field reads as ``""``;
+    a blank required field of another type takes the dataclass default, or is a
+    `ParseError` when there is none.
+    """
     strip: bool = True
     """Strip pad characters on read."""
     const: bool = False

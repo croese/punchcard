@@ -3,6 +3,7 @@
 import dataclasses
 from collections.abc import Generator, Iterable
 from dataclasses import MISSING
+from decimal import Decimal
 from types import NoneType, UnionType
 from typing import (
     Annotated,
@@ -148,12 +149,14 @@ class Schema[T]:
     def _parse_field(self, f: _FixedField, raw: str, line_no: int | None) -> Any:
         text = f.strip(raw)
         value: Any
-        if text in f.options.null_values:
-            if f.options.const or f.optional:
-                value = None
-            elif f.has_default:
+        if f.optional and text in f.options.null_values:
+            value = None
+        elif text == "" and not f.converter.blank_is_value:
+            # Blank in a required field (null_values only applies to Optional fields).
+            # Blank text is ordinary data, but a number or date has no value to invent.
+            if f.has_default and not f.options.const:
                 return _USE_DEFAULT
-            else:
+            if not f.options.const:
                 raise self._field_error(
                     ParseError,
                     f"no value in {raw!r} and the field is required (not Optional, no default)",
@@ -161,6 +164,7 @@ class Schema[T]:
                     raw,
                     line_no,
                 )
+            value = None  # a blank constant is a mismatch, reported below
         else:
             try:
                 value = f.converter.parse(text)
@@ -310,6 +314,21 @@ def _compile_field(
     if end < start:
         raise fail(f"end ({end}) is before start ({start})")
 
+    # implied_decimals is Decimal-only. Checked before type support so that float, which
+    # gets a converter in milestone 3, is already refused here.
+    implied = options.implied_decimals
+    if not _is_int(implied) or implied < 0:
+        raise fail(f"implied_decimals must be a non-negative integer, got {implied!r}")
+    if implied > 0 and tp is int:
+        raise fail("implied_decimals is not allowed on int; use Decimal")
+    if implied > 0 and tp is float:
+        raise fail(
+            "implied_decimals is not allowed on float: most decimal fractions have no exact "
+            "float value, so scaling would round; use Decimal"
+        )
+    if implied > 0 and tp is not Decimal:
+        raise fail(f"implied_decimals only applies to Decimal fields, not {_type_name(tp)}")
+
     # Type.
     if not converters.is_supported(tp):
         raise fail(
@@ -317,14 +336,7 @@ def _compile_field(
         )
     numeric = converters.is_numeric(tp)
 
-    # Options.
-    implied = options.implied_decimals
-    if not _is_int(implied) or implied < 0:
-        raise fail(f"implied_decimals must be a non-negative integer, got {implied!r}")
-    if implied > 0 and tp is int:
-        raise fail("implied_decimals is not allowed on int; use Decimal")
-    if implied > 0 and not numeric:
-        raise fail(f"implied_decimals only applies to Decimal fields, not {_type_name(tp)}")
+    # Other options.
     if options.fmt is not None and not converters.is_temporal(tp):
         raise fail(f"fmt only applies to date fields, not {_type_name(tp)}")
     if isinstance(options.null_values, str) or not all(

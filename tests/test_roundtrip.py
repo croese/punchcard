@@ -18,9 +18,13 @@ from models import Account, Detail
 _CHARS = st.characters(codec="utf-8", exclude_characters="\r\n")
 
 
-def text(max_size: int, *, keep_off: str = "end") -> st.SearchStrategy[str]:
-    """Non-empty text that survives padding: no pad character on the padded side."""
-    strategy = st.text(_CHARS, min_size=1, max_size=max_size)
+def text(max_size: int, *, keep_off: str = "end", blank: bool = True) -> st.SearchStrategy[str]:
+    """Text that survives padding: no pad character on the padded side.
+
+    Required ``str`` fields read blank as ``""``, so they may be blank. Pass
+    ``blank=False`` for ``str | None`` fields, where ``""`` reads back as ``None``.
+    """
+    strategy = st.text(_CHARS, min_size=0 if blank else 1, max_size=max_size)
     if keep_off == "end":
         return strategy.filter(lambda s: not s.endswith(" "))
     return strategy.filter(lambda s: not s.startswith(" "))
@@ -46,13 +50,13 @@ details = st.builds(
     amount=cents(10),
     effective=dates,
     name=text(22),
-    memo=st.none() | text(37),
+    memo=st.none() | text(37, blank=False),
 )
 
 
 @st.composite
 def detail_lines(draw: st.DrawFn) -> str:
-    memo = draw(st.just("") | text(37))
+    memo = draw(text(37))  # blank (None) or text
     return (
         "6"
         + draw(text(16)).ljust(16)

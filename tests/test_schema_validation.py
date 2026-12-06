@@ -182,6 +182,18 @@ def test_implied_decimals_on_int() -> None:
             n: Annotated[int, Field(1, 4, implied_decimals=2)]
 
 
+def test_implied_decimals_on_float() -> None:
+    with check(
+        "Bad.x: implied_decimals is not allowed on float: most decimal fractions have no "
+        "exact float value, so scaling would round; use Decimal"
+    ):
+
+        @record(Fixed())
+        @dataclass
+        class Bad:
+            x: Annotated[float, Field(1, 4, implied_decimals=2)]
+
+
 @pytest.mark.parametrize(("tp", "name"), [(str, "str"), (date, "date")])
 def test_implied_decimals_on_non_numeric(tp: type, name: str) -> None:
     with check(f"Bad.x: implied_decimals only applies to Decimal fields, not {name}"):
