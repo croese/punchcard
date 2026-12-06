@@ -4,7 +4,7 @@ from punchcard.errors import FormatError, ParseError, PunchcardError, SchemaErro
 from punchcard.fields import Field
 from punchcard.io import RecordReader
 from punchcard.layouts import Fixed
-from punchcard.record import Record, Schema, record, schema_of
+from punchcard.record import Record, Schema, schema_of
 
 __all__ = [
     "Field",
@@ -16,6 +16,5 @@ __all__ = [
     "RecordReader",
     "Schema",
     "SchemaError",
-    "record",
     "schema_of",
 ]

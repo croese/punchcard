@@ -1,7 +1,7 @@
 """Formatting and writing fixed-width records."""
 
 import io
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -10,7 +10,7 @@ from typing import Annotated, Any
 import pytest
 
 from models import DETAIL, DETAIL_LINE, Account, Detail, detail_line
-from punchcard import Field, Fixed, FormatError, Record, record
+from punchcard import Field, Fixed, FormatError, Record
 
 
 def test_format() -> None:
@@ -24,9 +24,7 @@ def test_format_is_always_exactly_length_characters() -> None:
 
 
 def test_gaps_and_trailing_space_are_written_with_fill() -> None:
-    @record(Fixed(length=12, fill="."))
-    @dataclass
-    class Gappy(Record):
+    class Gappy(Record, layout=Fixed(length=12, fill=".")):
         a: Annotated[str, Field(3, 4)]
         b: Annotated[str, Field(7, 8)]
 

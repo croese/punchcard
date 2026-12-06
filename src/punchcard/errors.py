@@ -16,7 +16,7 @@ class PunchcardError(Exception):
 
 
 class SchemaError(PunchcardError):
-    """A record definition is invalid. Raised by ``@record`` at class-definition time."""
+    """A record definition is invalid. Raised when a `Record` subclass is defined."""
 
 
 class _RecordError(PunchcardError):

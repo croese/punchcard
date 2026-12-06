@@ -70,9 +70,11 @@ class RecordReader[T](Iterator[T]):
     """The lazy iterator returned by ``read``.
 
     Lines are read and parsed one at a time, so memory stays constant however large
-    the file. It is also a context manager: leaving the ``with`` block (or calling
-    `close`) closes the file when ``read`` opened it from a path. Nothing is opened
-    until the first record is requested, so a missing file raises on first use.
+    the file. It is always a context manager, whatever the source. Leaving the
+    ``with`` block (or calling `close`) closes the file only if ``read`` opened it
+    from a path; for a file or iterable you passed in, closing does nothing to it.
+    Nothing is opened until the first record is requested, so a missing file raises
+    on first use.
     """
 
     def __init__(self, records: Generator[T]) -> None:
@@ -87,7 +89,10 @@ class RecordReader[T](Iterator[T]):
         return self
 
     def close(self) -> None:
-        """Stop reading and close the file if ``read`` opened it."""
+        """Stop reading. Closes the file if ``read`` opened it from a path.
+
+        A file or iterable you passed in is left as it is: closing does nothing to it.
+        """
         self._records.close()
 
     def __enter__(self) -> Self:

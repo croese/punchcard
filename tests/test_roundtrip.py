@@ -34,8 +34,10 @@ def digits(size: int) -> st.SearchStrategy[str]:
     return st.text("0123456789", min_size=size, max_size=size)
 
 
-# strftime("%Y") pads years below 1000 differently by platform; real files use 4 digits.
-dates = st.dates(min_value=date(1000, 1, 1))
+# §6: with %Y in fmt, only years 1000-9999 are supported (strftime writes earlier years
+# differently by platform). ISO dates, with no fmt, always have four digits: any year.
+four_digit_years = st.dates(min_value=date(1000, 1, 1), max_value=date(9999, 12, 31))
+any_dates = st.dates()
 
 
 def cents(max_digits: int) -> st.SearchStrategy[Decimal]:
@@ -48,7 +50,7 @@ details = st.builds(
     Detail,
     account=text(16),
     amount=cents(10),
-    effective=dates,
+    effective=four_digit_years,
     name=text(22),
     memo=st.none() | text(37, blank=False),
 )
@@ -61,7 +63,7 @@ def detail_lines(draw: st.DrawFn) -> str:
         "6"
         + draw(text(16)).ljust(16)
         + draw(digits(10))
-        + draw(dates).strftime("%Y%m%d")
+        + draw(four_digit_years).strftime("%Y%m%d")
         + draw(text(22)).ljust(22)
         + memo.ljust(37)
     )
@@ -94,7 +96,7 @@ accounts = st.builds(
     branch=text(4, keep_off="start"),
     balance=st.none() | cents(12),
     rate=st.from_regex(r"(0|[1-9][0-9]{0,3})(\.[0-9]{1,2})?", fullmatch=True).map(Decimal),
-    opened=st.none() | dates,
+    opened=st.none() | any_dates,
 )
 
 
@@ -102,7 +104,7 @@ accounts = st.builds(
 def account_lines(draw: st.DrawFn) -> str:
     balance = draw(st.just(" " * 12) | digits(12))
     rate = draw(st.from_regex(r"(0|[1-9][0-9]{0,3})(\.[0-9]{1,2})?", fullmatch=True))
-    opened = draw(st.just(" " * 10) | dates.map(date.isoformat))
+    opened = draw(st.just(" " * 10) | any_dates.map(date.isoformat))
     return (
         draw(digits(6))
         + "."

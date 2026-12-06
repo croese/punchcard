@@ -3,7 +3,7 @@
 import io
 import tracemalloc
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import field
 from decimal import Decimal
 from pathlib import Path
 from typing import IO, Annotated, Any
@@ -12,7 +12,7 @@ import pytest
 
 import punchcard.io
 from models import DETAIL, DETAIL_LINE, Detail, detail_line
-from punchcard import Field, Fixed, ParseError, Record, RecordReader, record
+from punchcard import Field, Fixed, ParseError, Record, RecordReader
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -39,9 +39,7 @@ def test_short_line_is_padded_by_default() -> None:
 
 
 def test_short_line_error() -> None:
-    @record(Fixed(length=6, on_short="error"))
-    @dataclass
-    class Strict(Record):
+    class Strict(Record, layout=Fixed(length=6, on_short="error")):
         x: Annotated[str, Field(1, 6)]
 
     with pytest.raises(ParseError, match=r"^line 3: line is 4 characters, expected 6$"):
@@ -54,18 +52,14 @@ def test_long_line_error_by_default() -> None:
 
 
 def test_long_line_ignore() -> None:
-    @record(Fixed(length=4, on_long="ignore"))
-    @dataclass
-    class Lax(Record):
+    class Lax(Record, layout=Fixed(length=4, on_long="ignore")):
         x: Annotated[str, Field(1, 4)]
 
     assert Lax.parse("abcdefgh").x == "abcd"
 
 
 def test_gaps_are_ignored_on_read() -> None:
-    @record(Fixed(length=8))
-    @dataclass
-    class Gappy(Record):
+    class Gappy(Record, layout=Fixed(length=8)):
         a: Annotated[str, Field(1, 2)]
         b: Annotated[str, Field(5, 6)]
 
@@ -85,9 +79,7 @@ def test_blank_const_is_a_mismatch_not_the_default() -> None:
 
 
 def test_blank_non_str_const_is_a_mismatch_not_the_default() -> None:
-    @record(Fixed())
-    @dataclass
-    class Coded(Record):
+    class Coded(Record, layout=Fixed()):
         code: Annotated[int, Field(1, 2, const=True)] = field(default_factory=lambda: 42)
 
     assert Coded.parse("42").code == 42
@@ -96,9 +88,7 @@ def test_blank_non_str_const_is_a_mismatch_not_the_default() -> None:
 
 
 def test_default_factory_fills_a_blank_field() -> None:
-    @record(Fixed())
-    @dataclass
-    class Tagged(Record):
+    class Tagged(Record, layout=Fixed()):
         x: Annotated[str, Field(1, 2)]
         count: Annotated[int, Field(3, 6)] = field(default_factory=lambda: 5)
 
@@ -106,9 +96,7 @@ def test_default_factory_fills_a_blank_field() -> None:
 
 
 def test_post_init_validation_becomes_a_parse_error() -> None:
-    @record(Fixed())
-    @dataclass
-    class Checked(Record):
+    class Checked(Record, layout=Fixed()):
         x: Annotated[int, Field(1, 2)]
 
         def __post_init__(self) -> None:
@@ -120,18 +108,6 @@ def test_post_init_validation_becomes_a_parse_error() -> None:
     ) as caught:
         Checked.parse("99", line_no=9)
     assert caught.value.raw == "99"
-
-
-def test_spec_style_class_without_record_base() -> None:
-    @record(Fixed())
-    @dataclass
-    class Bare:
-        x: Annotated[str, Field(1, 2)]
-
-    bare: Any = Bare
-    assert bare.parse("ab") == Bare("ab")
-    assert bare.format(Bare("ab")) == "ab"
-    assert list(bare.read(["ab\n", "cd\n"])) == [Bare("ab"), Bare("cd")]
 
 
 # -- read ------------------------------------------------------------------------------
@@ -280,9 +256,7 @@ def test_fixture_file() -> None:
 # -- streaming -------------------------------------------------------------------------
 
 
-@record(Fixed(length=20))
-@dataclass
-class Tick(Record):
+class Tick(Record, layout=Fixed(length=20)):
     seq: Annotated[int, Field(1, 8, pad="0")]
     price: Annotated[Decimal, Field(9, 20, implied_decimals=4, pad="0")]
 

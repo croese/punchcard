@@ -1,4 +1,4 @@
-"""The ``@record`` decorator, the compiled schema, and the read/parse/write/format methods."""
+"""The `Record` base class, the compiled `Schema`, and `schema_of`."""
 
 import dataclasses
 from collections.abc import Generator, Iterable
@@ -13,6 +13,7 @@ from typing import (
     Self,
     TypeAliasType,
     Union,
+    dataclass_transform,
     get_args,
     get_origin,
     get_type_hints,
@@ -33,7 +34,6 @@ from punchcard.io import (
 )
 from punchcard.layouts import Fixed, Layout
 
-_METHODS: Final = ("parse", "format", "read", "write")
 _SCHEMA_ATTR: Final = "__punchcard_schema__"
 
 
@@ -83,9 +83,11 @@ class _FixedField:
         return raw.rstrip(self.pad) if self.align == "left" else raw.lstrip(self.pad)
 
     def blank(self) -> str:
-        """What ``None`` is written as."""
-        # An all-zero numeric field would read back as 0, so blanks stand for None there.
-        return " " * self.width if self._pad_is_digit_on_number else self.pad * self.width
+        """What ``None`` is written as: all spaces, whatever the pad (§6).
+
+        All-pad would be ambiguous: an all-zero ``pad="0"`` number reads back as 0.
+        """
+        return " " * self.width
 
     def fit(self, text: str) -> str:
         if self.align == "left":
@@ -149,8 +151,8 @@ class Schema[T]:
     def _parse_field(self, f: _FixedField, raw: str, line_no: int | None) -> Any:
         text = f.strip(raw)
         value: Any
-        if f.optional and text in f.options.null_values:
-            value = None
+        if f.optional and (text in f.options.null_values or not raw.strip(" ")):
+            value = None  # a null value, or all spaces (how None is written)
         elif text == "" and not f.converter.blank_is_value:
             # Blank in a required field (null_values only applies to Optional fields).
             # Blank text is ordinary data, but a number or date has no value to invent.
@@ -300,8 +302,8 @@ def _compile_field(
     if options is None:
         options = Field()
 
-    if name in _METHODS:
-        raise fail(f"a field cannot be named {name!r}; @record adds a {name}() method")
+    if name in _reserved_names():
+        raise fail(f"a field cannot be named {name!r}: Record defines {name}(); rename the field")
 
     # Positions (Fixed).
     start, end = options.start, options.end
@@ -417,30 +419,71 @@ def compile_schema[T](cls: type[T], layout: Layout) -> Schema[T]:
 
 
 def schema_of[T](cls: type[T]) -> Schema[T]:
-    """Return the compiled schema of a ``@record`` class, e.g. to check its `gaps`."""
+    """Return the compiled schema of a record class, e.g. to check its `gaps`.
+
+    Raises `TypeError` for a class that is not a `Record` subclass.
+    """
     schema = cls.__dict__.get(_SCHEMA_ATTR) if isinstance(cls, type) else None
     if not isinstance(schema, Schema):
-        raise TypeError(f"{cls!r} is not a record class; decorate it with @record(...)")
+        raise TypeError(f"{cls!r} is not a record class; subclass Record with layout=...")
     return schema
 
 
 # -- public API ------------------------------------------------------------------------
 
 
+# dataclasses.dataclass arguments that need a new class object. __init_subclass__ runs
+# after the class exists and cannot replace it, so these cannot be honoured.
+_NEEDS_NEW_CLASS: Final = ("slots", "weakref_slot")
+
+
+@dataclass_transform(field_specifiers=(dataclasses.field, dataclasses.Field))
 class Record:
-    """Optional base class that gives type checkers the record methods.
+    """Base class for records. Subclass it with a ``layout=`` class argument::
 
-    ``@record`` adds `parse`, `format`, `read` and `write` to any class at runtime,
-    but type checkers cannot see methods a decorator adds. Inherit from `Record` and
-    they are fully typed, e.g. ``Detail.read(path)`` is a ``RecordReader[Detail]``::
-
-        @record(Fixed(length=94))
-        @dataclass(kw_only=True)
-        class Detail(Record):
+        class Detail(Record, layout=Fixed(length=94), kw_only=True):
+            record_type: Annotated[str, Field(1, 1, const=True)] = "6"
+            account: Annotated[str, Field(2, 17)]
             ...
+
+    Each subclass becomes a dataclass: every class argument other than ``layout``
+    (``kw_only``, ``frozen``, ``order``, ``eq``, ...) is passed to
+    `dataclasses.dataclass`. Don't also apply ``@dataclass``. The schema is
+    validated when the class is defined, and problems raise `SchemaError`.
+
+    Type checkers see the generated ``__init__`` (PEP 681), and `parse`, `format`,
+    `read` and `write` are typed with the subclass: ``Detail.parse(line)`` is a
+    ``Detail``. These names, and any other public attribute of `Record`, cannot be
+    used as field names.
+
+    A subclass of a record class is a record too, and needs its own ``layout=``
+    (it may reuse the parent's, e.g. ``layout=schema_of(Parent).layout``).
     """
 
     __slots__ = ()
+
+    def __init_subclass__(cls, *, layout: Layout | None = None, **dataclass_args: Any) -> None:
+        super().__init_subclass__()
+        name = cls.__name__
+        if layout is None:
+            raise SchemaError(
+                f"{name}: a record needs a layout, e.g. class {name}(Record, layout=Fixed(...))"
+            )
+        if not isinstance(layout, Fixed):
+            raise SchemaError(
+                f"{name}: layout must be a layout instance such as Fixed(...), got {layout!r}"
+            )
+        for arg in _NEEDS_NEW_CLASS:
+            if dataclass_args.get(arg):
+                raise SchemaError(
+                    f"{name}: {arg}=True is not supported; dataclasses would have to replace "
+                    "the class, which Record cannot do while the class is being created"
+                )
+        try:
+            dataclasses.dataclass(cls, **dataclass_args)
+        except (TypeError, ValueError) as exc:  # bad arguments or field order, mutable default
+            raise SchemaError(f"{name}: {exc}") from exc
+        setattr(cls, _SCHEMA_ATTR, compile_schema(cls, layout))
 
     @classmethod
     def parse(cls, line: str, *, line_no: int | None = None) -> Self:
@@ -465,6 +508,9 @@ class Record:
 
         Blank (empty or whitespace-only) lines are skipped unless `skip_blank` is false.
         Line numbers in errors count every physical line, skipped ones included.
+
+        The result is always a context manager. Closing it closes the file only when
+        `source` is a path; a file or iterable you passed in is never closed.
         """
         if errors != "raise":
             raise ValueError(f"errors={errors!r} is not supported yet; use errors='raise'")
@@ -502,38 +548,6 @@ def _read[T](schema: Schema[T], source: Source, encoding: str, skip_blank: bool)
         yield schema.parse(line, line_no=line_no)
 
 
-class _RecordDecorator:
-    def __init__(self, layout: Layout) -> None:
-        self.layout = layout
-
-    def __call__[T](self, cls: type[T]) -> type[T]:
-        if not isinstance(cls, type):
-            raise SchemaError(f"@record(...) decorates a class, got {cls!r}")
-        if "__dataclass_fields__" not in cls.__dict__:
-            cls = dataclasses.dataclass(cls)
-        schema = compile_schema(cls, self.layout)
-        if not issubclass(cls, Record):
-            for name in _METHODS:
-                if name in cls.__dict__:
-                    raise SchemaError(
-                        f"{cls.__name__} defines {name!r}, which @record adds; "
-                        "rename it or inherit from Record and override it"
-                    )
-                setattr(cls, name, Record.__dict__[name])
-        setattr(cls, _SCHEMA_ATTR, schema)
-        return cls
-
-
-def record(layout: Layout) -> _RecordDecorator:
-    """Class decorator that turns a dataclass into a record with the given layout.
-
-    Apply it above ``@dataclass``; a class that is not yet a dataclass gets a plain
-    ``@dataclass`` applied first. The schema is validated now and problems raise
-    `SchemaError`. Inherit from `Record` so type checkers see the added methods.
-    """
-    if not isinstance(layout, Fixed):
-        raise SchemaError(
-            f"record() takes a layout such as Fixed(...), got {layout!r}; "
-            "write @record(Fixed(...)), with parentheses"
-        )
-    return _RecordDecorator(layout)
+def _reserved_names() -> frozenset[str]:
+    """Public attributes of `Record`: a field with one of these names would hide it."""
+    return frozenset(n for n in vars(Record) if not n.startswith("_"))

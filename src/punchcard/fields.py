@@ -13,7 +13,7 @@ class Field:
     Attach it with ``Annotated[T, Field(...)]``. Positions are 1-based and inclusive,
     so ``Field(18, 27)`` is the ten characters a spec calls "columns 18-27".
 
-    Options are checked when ``@record`` compiles the class, not here, so that the
+    Options are checked when the `Record` subclass is defined, not here, so that the
     error can name the class and field.
     """
 

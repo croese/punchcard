@@ -1,17 +1,14 @@
 """Record classes shared by several test modules."""
 
-from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from typing import Annotated
 
-from punchcard import Field, Fixed, Record, record
+from punchcard import Field, Fixed, Record
 
 
-@record(Fixed(length=94))
-@dataclass(kw_only=True)
-class Detail(Record):
-    """The §5.1 example from docs/design.md (plus the `Record` base, for typing)."""
+class Detail(Record, layout=Fixed(length=94), kw_only=True):
+    """The §5.1 example from docs/design.md."""
 
     record_type: Annotated[str, Field(1, 1, const=True)] = "6"
     account: Annotated[str, Field(2, 17)]
@@ -21,9 +18,7 @@ class Detail(Record):
     memo: Annotated[str | None, Field(58, 94)] = None
 
 
-@record(Fixed(length=40, fill="."))
-@dataclass
-class Account(Record):
+class Account(Record, layout=Fixed(length=40, fill=".")):
     """Gaps, a non-space fill, right-aligned text, ISO dates, and Optional numbers."""
 
     id: Annotated[int, Field(1, 6, pad="0")]

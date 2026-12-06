@@ -1,21 +1,19 @@
 """Read and write tests for every Milestone 1 row of the §6 conversion table."""
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import field
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Any
 
 import pytest
 
-from punchcard import Field, Fixed, FormatError, ParseError, Record, record
+from punchcard import Field, Fixed, FormatError, ParseError, Record
 
 # -- str -------------------------------------------------------------------------------
 
 
-@record(Fixed())
-@dataclass
-class Text(Record):
+class Text(Record, layout=Fixed()):
     left: Annotated[str, Field(1, 6)]
     right: Annotated[str, Field(7, 12, align="right", pad="*")]
     raw: Annotated[str, Field(13, 16, strip=False)]
@@ -73,9 +71,7 @@ class TestStr:
 # -- int -------------------------------------------------------------------------------
 
 
-@record(Fixed())
-@dataclass
-class Ints(Record):
+class Ints(Record, layout=Fixed()):
     spaced: Annotated[int, Field(1, 4)]
     zeroed: Annotated[int, Field(5, 8, pad="0")]
     maybe: Annotated[int | None, Field(9, 12, pad="0")] = None
@@ -124,9 +120,7 @@ class TestInt:
 # -- Decimal ---------------------------------------------------------------------------
 
 
-@record(Fixed())
-@dataclass
-class Money(Record):
+class Money(Record, layout=Fixed()):
     plain: Annotated[Decimal, Field(1, 8)]
     cents: Annotated[Decimal, Field(9, 16, implied_decimals=2, pad="0")]
     maybe: Annotated[Decimal | None, Field(17, 20, implied_decimals=3)] = None
@@ -150,9 +144,7 @@ class TestDecimal:
         assert Money.format(Money(Decimal("-0"), Decimal("-0.00"))).startswith("       000000000")
 
     def test_implied_decimals_are_exact_beyond_context_precision(self) -> None:
-        @record(Fixed())
-        @dataclass
-        class Wide(Record):
+        class Wide(Record, layout=Fixed()):
             amount: Annotated[Decimal, Field(1, 40, implied_decimals=4, pad="0")]
 
         line = "1234567890123456789012345678901234567891"
@@ -199,9 +191,7 @@ class TestDecimal:
 # -- date ------------------------------------------------------------------------------
 
 
-@record(Fixed())
-@dataclass
-class Dates(Record):
+class Dates(Record, layout=Fixed()):
     iso: Annotated[date, Field(1, 10)]
     compact: Annotated[date, Field(11, 18, fmt="%Y%m%d")]
     maybe: Annotated[date | None, Field(19, 26, fmt="%m%d%Y")] = None
@@ -250,9 +240,7 @@ class TestDate:
             Dates.format(Dates(moment, date(2026, 12, 6)))
 
     def test_overflow(self) -> None:
-        @record(Fixed())
-        @dataclass
-        class Short(Record):
+        class Short(Record, layout=Fixed()):
             when: Annotated[date, Field(1, 8, fmt="%Y-%m-%d")]
 
         with pytest.raises(FormatError, match="'2026-12-06' is 10 characters, field width is 8"):
@@ -262,9 +250,7 @@ class TestDate:
 # -- null handling (§6) ----------------------------------------------------------------
 
 
-@record(Fixed())
-@dataclass
-class Nulls(Record):
+class Nulls(Record, layout=Fixed()):
     text: Annotated[str, Field(1, 4, null_values=("NULL",))]
     maybe_text: Annotated[str | None, Field(5, 8, null_values=("", "NULL"))]
     maybe_int: Annotated[int | None, Field(9, 12)]
@@ -307,9 +293,7 @@ class TestNullHandling:
     def test_blank_required_non_str_without_default_is_a_parse_error(
         self, tp: type, line: str
     ) -> None:
-        @record(Fixed())
-        @dataclass
-        class Required(Record):
+        class Required(Record, layout=Fixed()):
             x: Annotated[tp, Field(1, len(line))]  # type: ignore[valid-type]
 
         with pytest.raises(
@@ -322,22 +306,27 @@ class TestNullHandling:
             Required.parse(line)
 
     def test_null_values_are_ignored_by_required_non_str_fields(self) -> None:
-        @record(Fixed())
-        @dataclass
-        class Counted(Record):
+        class Counted(Record, layout=Fixed()):
             n: Annotated[int, Field(1, 4, null_values=("N/A",))] = 0
 
         with pytest.raises(ParseError, match=r"could not parse ' N/A' as int"):
             Counted.parse(" N/A")
         assert Counted.parse("    ").n == 0
 
-    def test_blank_optional_field_not_in_null_values_follows_the_required_rules(self) -> None:
-        @record(Fixed())
-        @dataclass
-        class Custom(Record):
-            text: Annotated[str | None, Field(1, 4, null_values=("N/A",))]
-            n: Annotated[int | None, Field(5, 8, null_values=("N/A",))] = 7
+    def test_all_space_optional_field_is_none_whatever_the_pad_or_null_values(self) -> None:
+        class Starred(Record, layout=Fixed()):
+            text: Annotated[str | None, Field(1, 4, pad="*", null_values=("N/A",))]
+            n: Annotated[int | None, Field(5, 8, pad="0", null_values=("N/A",))]
 
-        rec = Custom.parse("     N/A")
-        assert (rec.text, rec.n) == ("", None)
-        assert Custom.parse("N/A ").n == 7
+        assert Starred.parse(" " * 8) == Starred(None, None)
+        assert Starred.format(Starred(None, None)) == " " * 8
+
+    def test_blank_optional_field_not_in_null_values_follows_the_required_rules(self) -> None:
+        # "****" strips to blank but is not all spaces, and "" is not a null value here.
+        class Starred(Record, layout=Fixed()):
+            text: Annotated[str | None, Field(1, 4, pad="*", null_values=("N/A",))]
+            n: Annotated[int | None, Field(5, 8, pad="*", null_values=("N/A",))] = 7
+
+        rec = Starred.parse("********")
+        assert (rec.text, rec.n) == ("", 7)
+        assert Starred.parse("N/A**N/A") == Starred(None, None)

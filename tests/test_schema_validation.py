@@ -1,14 +1,14 @@
 """Every §8 rule (Fixed, plus the cross-layout ones) raises SchemaError with a clear message."""
 
 import re
-from dataclasses import dataclass, field, fields, is_dataclass
+from dataclasses import field, fields, is_dataclass
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Any, Optional
 
 import pytest
 
-from punchcard import Field, Fixed, Record, SchemaError, record, schema_of
+from punchcard import Field, Fixed, Record, SchemaError, schema_of
 
 
 def check(message: str) -> Any:
@@ -22,9 +22,7 @@ def check(message: str) -> Any:
 def test_field_without_field_annotation() -> None:
     with check("Bad.name: fixed-width fields need start and end columns"):
 
-        @record(Fixed())
-        @dataclass
-        class Bad:
+        class Bad(Record, layout=Fixed()):
             name: str
 
 
@@ -32,27 +30,21 @@ def test_field_without_field_annotation() -> None:
 def test_missing_start_or_end(options: Field) -> None:
     with check("Bad.name: fixed-width fields need start and end columns"):
 
-        @record(Fixed())
-        @dataclass
-        class Bad:
+        class Bad(Record, layout=Fixed()):
             name: Annotated[str, options]
 
 
 def test_start_below_one() -> None:
     with check("Bad.name: start must be 1 or more (columns are 1-based), got 0"):
 
-        @record(Fixed())
-        @dataclass
-        class Bad:
+        class Bad(Record, layout=Fixed()):
             name: Annotated[str, Field(0, 4)]
 
 
 def test_end_before_start() -> None:
     with check("Bad.name: end (3) is before start (4)"):
 
-        @record(Fixed())
-        @dataclass
-        class Bad:
+        class Bad(Record, layout=Fixed()):
             name: Annotated[str, Field(4, 3)]
 
 
@@ -61,18 +53,14 @@ def test_positions_must_be_integers() -> None:
     bad: Any = "1"
     with check("Bad.name: start and end must be integers, got '1' and 4"):
 
-        @record(Fixed())
-        @dataclass
-        class Bad:
+        class Bad(Record, layout=Fixed()):
             name: Annotated[str, Field(bad, 4)]
 
 
 def test_overlap() -> None:
     with check("Bad: fields 'a' (1-5) and 'b' (5-8) overlap"):
 
-        @record(Fixed())
-        @dataclass
-        class Bad:
+        class Bad(Record, layout=Fixed()):
             a: Annotated[str, Field(1, 5)]
             b: Annotated[str, Field(5, 8)]
 
@@ -81,9 +69,7 @@ def test_overlap_with_a_field_contained_in_an_earlier_one() -> None:
     # 'b' does not overlap its neighbour 'c', but 'c' sits inside 'a'.
     with check("Bad: fields 'a' (1-10) and 'c' (6-7) overlap"):
 
-        @record(Fixed())
-        @dataclass
-        class Bad:
+        class Bad(Record, layout=Fixed()):
             a: Annotated[str, Field(1, 10)]
             c: Annotated[str, Field(6, 7)]
             b: Annotated[str, Field(11, 12)]
@@ -92,9 +78,7 @@ def test_overlap_with_a_field_contained_in_an_earlier_one() -> None:
 def test_overlap_is_found_regardless_of_declaration_order() -> None:
     with check("Bad: fields 'a' (1-4) and 'b' (3-6) overlap"):
 
-        @record(Fixed())
-        @dataclass
-        class Bad:
+        class Bad(Record, layout=Fixed()):
             b: Annotated[str, Field(3, 6)]
             a: Annotated[str, Field(1, 4)]
 
@@ -102,9 +86,7 @@ def test_overlap_is_found_regardless_of_declaration_order() -> None:
 def test_field_past_record_length() -> None:
     with check("Bad.b: ends at column 11, past the record length 10"):
 
-        @record(Fixed(length=10))
-        @dataclass
-        class Bad:
+        class Bad(Record, layout=Fixed(length=10)):
             a: Annotated[str, Field(1, 5)]
             b: Annotated[str, Field(6, 11)]
 
@@ -113,9 +95,7 @@ def test_field_past_record_length() -> None:
 def test_pad_must_be_one_character(pad: str) -> None:
     with check(f"Bad.name: pad must be exactly one character, got {pad!r}"):
 
-        @record(Fixed())
-        @dataclass
-        class Bad:
+        class Bad(Record, layout=Fixed()):
             name: Annotated[str, Field(1, 4, pad=pad)]
 
 
@@ -146,18 +126,14 @@ def test_align_value() -> None:
     bad: Any = "center"
     with check("Bad.name: align must be 'left' or 'right', got 'center'"):
 
-        @record(Fixed())
-        @dataclass
-        class Bad:
+        class Bad(Record, layout=Fixed()):
             name: Annotated[str, Field(1, 4, align=bad)]
 
 
 def test_left_aligned_number_cannot_be_zero_padded() -> None:
     with check("Bad.n: a left-aligned number cannot be padded with '0'"):
 
-        @record(Fixed())
-        @dataclass
-        class Bad:
+        class Bad(Record, layout=Fixed()):
             n: Annotated[int, Field(1, 4, align="left", pad="0")]
 
 
@@ -167,18 +143,14 @@ def test_left_aligned_number_cannot_be_zero_padded() -> None:
 def test_const_without_default() -> None:
     with check("Bad.kind: const=True needs a default value to compare against"):
 
-        @record(Fixed())
-        @dataclass
-        class Bad:
+        class Bad(Record, layout=Fixed()):
             kind: Annotated[str, Field(1, 1, const=True)]
 
 
 def test_implied_decimals_on_int() -> None:
     with check("Bad.n: implied_decimals is not allowed on int; use Decimal"):
 
-        @record(Fixed())
-        @dataclass
-        class Bad:
+        class Bad(Record, layout=Fixed()):
             n: Annotated[int, Field(1, 4, implied_decimals=2)]
 
 
@@ -188,9 +160,7 @@ def test_implied_decimals_on_float() -> None:
         "exact float value, so scaling would round; use Decimal"
     ):
 
-        @record(Fixed())
-        @dataclass
-        class Bad:
+        class Bad(Record, layout=Fixed()):
             x: Annotated[float, Field(1, 4, implied_decimals=2)]
 
 
@@ -198,18 +168,14 @@ def test_implied_decimals_on_float() -> None:
 def test_implied_decimals_on_non_numeric(tp: type, name: str) -> None:
     with check(f"Bad.x: implied_decimals only applies to Decimal fields, not {name}"):
 
-        @record(Fixed())
-        @dataclass
-        class Bad:
+        class Bad(Record, layout=Fixed()):
             x: Annotated[tp, Field(1, 10, implied_decimals=2)]  # type: ignore[valid-type]
 
 
 def test_negative_implied_decimals() -> None:
     with check("Bad.x: implied_decimals must be a non-negative integer, got -1"):
 
-        @record(Fixed())
-        @dataclass
-        class Bad:
+        class Bad(Record, layout=Fixed()):
             x: Annotated[Decimal, Field(1, 10, implied_decimals=-1)]
 
 
@@ -217,9 +183,7 @@ def test_negative_implied_decimals() -> None:
 def test_fmt_on_non_temporal(tp: type, name: str) -> None:
     with check(f"Bad.x: fmt only applies to date fields, not {name}"):
 
-        @record(Fixed())
-        @dataclass
-        class Bad:
+        class Bad(Record, layout=Fixed()):
             x: Annotated[tp, Field(1, 10, fmt="%Y")]  # type: ignore[valid-type]
 
 
@@ -237,37 +201,29 @@ def test_fmt_on_non_temporal(tp: type, name: str) -> None:
 def test_unsupported_type(tp: Any, shown: str) -> None:
     with check(f"Bad.x: unsupported type {shown}; supported types are str, int, Decimal, date"):
 
-        @record(Fixed())
-        @dataclass
-        class Bad:
+        class Bad(Record, layout=Fixed()):
             x: Annotated[tp, Field(1, 10)]
 
 
-def test_null_values_must_be_a_tuple_of_strings() -> None:
-    bad: Any = "N/A"
-    with check("Bad.x: null_values must be a tuple of strings, got 'N/A'"):
+@pytest.mark.parametrize("bad", ["N/A", ("", 0)])
+def test_null_values_must_be_a_tuple_of_strings(bad: Any) -> None:
+    with check(f"Bad.x: null_values must be a tuple of strings, got {bad!r}"):
 
-        @record(Fixed())
-        @dataclass
-        class Bad:
+        class Bad(Record, layout=Fixed()):
             x: Annotated[str | None, Field(1, 10, null_values=bad)]
 
 
 def test_two_field_annotations() -> None:
     with check("Bad.x: more than one Field(...) in the annotation"):
 
-        @record(Fixed())
-        @dataclass
-        class Bad:
+        class Bad(Record, layout=Fixed()):
             x: Annotated[str, Field(1, 2), Field(1, 2)]
 
 
 def test_unresolvable_annotation() -> None:
     with check("Bad: cannot resolve a type annotation"):
 
-        @record(Fixed())
-        @dataclass
-        class Bad:
+        class Bad(Record, layout=Fixed()):
             x: "Annotated[Missing, Field(1, 2)]"  # type: ignore[name-defined]  # noqa: F821
 
 
@@ -276,26 +232,13 @@ def test_unresolvable_annotation() -> None:
 
 @pytest.mark.parametrize("name", ["parse", "format", "read", "write"])
 def test_field_named_like_a_record_method(name: str) -> None:
-    with check(f"Bad.{name}: a field cannot be named {name!r}; @record adds a {name}() method"):
-        record(Fixed())(type("Bad", (), {"__annotations__": {name: Annotated[str, Field(1, 2)]}}))
-
-
-def test_class_that_defines_a_record_method() -> None:
-    with check("Bad defines 'parse', which @record adds"):
-
-        @record(Fixed())
-        @dataclass
-        class Bad:
-            x: Annotated[str, Field(1, 2)]
-
-            @classmethod
-            def parse(cls) -> None: ...
+    namespace = {"__annotations__": {name: Annotated[str, Field(1, 2)]}}
+    with check(f"Bad.{name}: a field cannot be named {name!r}: Record defines {name}()"):
+        type("Bad", (Record,), namespace, layout=Fixed())
 
 
 def test_record_subclass_may_override_a_record_method() -> None:
-    @record(Fixed())
-    @dataclass
-    class Fine(Record):
+    class Fine(Record, layout=Fixed()):
         x: Annotated[str, Field(1, 2)]
 
         @classmethod
@@ -308,69 +251,135 @@ def test_record_subclass_may_override_a_record_method() -> None:
 def test_init_false_field_with_field_annotation() -> None:
     with check("Bad.y: a field with init=False cannot have a Field(...)"):
 
-        @record(Fixed())
-        @dataclass
-        class Bad:
+        class Bad(Record, layout=Fixed()):
             x: Annotated[str, Field(1, 2)]
             y: Annotated[str, Field(3, 4)] = field(default="", init=False)
+
+
+def test_init_false_field_without_field_annotation_is_not_in_the_layout() -> None:
+    class Counted(Record, layout=Fixed()):
+        x: Annotated[str, Field(1, 2)]
+        seen: int = field(default=0, init=False)
+
+    assert schema_of(Counted).length == 2
+    assert Counted.parse("ab").seen == 0
+    assert Counted.format(Counted("ab")) == "ab"
 
 
 def test_no_fields() -> None:
     with check("Bad: a record needs at least one field"):
 
-        @record(Fixed())
-        @dataclass
-        class Bad:
+        class Bad(Record, layout=Fixed()):
             pass
 
 
-def test_record_without_a_layout() -> None:
-    with check("record() takes a layout such as Fixed(...), got <class"):
+def test_missing_layout() -> None:
+    with check("Bad: a record needs a layout, e.g. class Bad(Record, layout=Fixed(...))"):
 
-        @record  # type: ignore[arg-type]
-        @dataclass
-        class Bad:
+        class Bad(Record):
             x: Annotated[str, Field(1, 2)]
 
 
-def test_record_on_a_non_class() -> None:
-    with check("@record(...) decorates a class, got <function"):
-        record(Fixed())(lambda: None)  # type: ignore[arg-type]
+@pytest.mark.parametrize("layout", [Fixed, 94, "Fixed(length=94)"])
+def test_invalid_layout(layout: Any) -> None:
+    with check(f"Bad: layout must be a layout instance such as Fixed(...), got {layout!r}"):
+
+        class Bad(Record, layout=layout):
+            x: Annotated[str, Field(1, 2)]
+
+
+@pytest.mark.parametrize("arg", ["slots", "weakref_slot"])
+def test_arguments_that_need_a_new_class_are_refused(arg: str) -> None:
+    with check(f"Bad: {arg}=True is not supported"):
+        type(
+            "Bad",
+            (Record,),
+            {"__annotations__": {"x": Annotated[str, Field(1, 2)]}},
+            layout=Fixed(),
+            **{arg: True},
+        )
+
+
+def test_unknown_class_argument() -> None:
+    with check("Bad: dataclass() got an unexpected keyword argument 'colour'"):
+        type(
+            "Bad",
+            (Record,),
+            {"__annotations__": {"x": Annotated[str, Field(1, 2)]}},
+            layout=Fixed(),
+            colour=True,
+        )
+
+
+def test_dataclass_field_order_error() -> None:
+    with check("Bad: non-default argument 'b' follows default argument"):
+
+        class Bad(Record, layout=Fixed()):
+            a: Annotated[str, Field(1, 2)] = ""
+            b: Annotated[str, Field(3, 4)]  # type: ignore[misc]
+
+
+def test_dataclass_mutable_default_error() -> None:
+    with check("Bad: mutable default <class 'list'> for field x is not allowed"):
+        type(
+            "Bad",
+            (Record,),
+            {"__annotations__": {"x": Annotated[str, Field(1, 2)]}, "x": []},
+            layout=Fixed(),
+        )
+
+
+def test_record_subclass_needs_its_own_layout() -> None:
+    class Parent(Record, layout=Fixed()):
+        x: Annotated[str, Field(1, 2)]
+
+    with check("Child: a record needs a layout"):
+
+        class Child(Parent):
+            y: Annotated[str, Field(3, 4)] = ""
 
 
 # -- things that are allowed -----------------------------------------------------------
 
 
-def test_record_applies_dataclass_when_missing() -> None:
-    @record(Fixed())
-    class Plain(Record):
+def test_record_subclass_is_a_dataclass() -> None:
+    class Plain(Record, layout=Fixed()):
         x: Annotated[str, Field(1, 2)]
         y: Annotated[int, Field(3, 4)] = 0
 
-    assert is_dataclass(Plain)
-    assert [f.name for f in fields(Plain)] == ["x", "y"]
     assert Plain.parse("ab12") == Plain(x="ab", y=12)
+    assert [f.name for f in fields(Plain)] == ["x", "y"]
+    assert is_dataclass(Plain)  # last: it narrows Plain's type for mypy
 
 
-def test_record_respects_dataclass_options() -> None:
-    @record(Fixed())
-    @dataclass(frozen=True, slots=True, kw_only=True)
-    class Frozen(Record):
+def test_class_arguments_go_to_dataclass() -> None:
+    class Frozen(Record, layout=Fixed(), frozen=True, kw_only=True, order=True):
         x: Annotated[str, Field(1, 2)]
 
     rec = Frozen.parse("ab")
     assert rec == Frozen(x="ab")
-    assert not hasattr(rec, "__dict__")
+    assert rec < Frozen(x="cd")
     with pytest.raises(AttributeError):
         rec.x = "cd"  # type: ignore[misc]
+
+
+def test_record_subclass_with_the_parents_layout() -> None:
+    class Parent(Record, layout=Fixed()):
+        x: Annotated[str, Field(1, 2)]
+
+    class Child(Parent, layout=schema_of(Parent).layout):
+        y: Annotated[str, Field(3, 4)] = ""
+
+    assert Child.parse("abcd") == Child("ab", "cd")
+    assert schema_of(Child).length == 4
+    assert schema_of(Parent).length == 2
+    assert Parent.parse("ab") == Parent("ab")
 
 
 def test_optional_spellings_and_type_aliases() -> None:
     type Cents = Annotated[Decimal, Field(5, 8, implied_decimals=2, pad="0")]
 
-    @record(Fixed())
-    @dataclass
-    class Spellings(Record):
+    class Spellings(Record, layout=Fixed()):
         a: Optional[Annotated[str, Field(1, 2)]]  # noqa: UP045
         b: Annotated[str, Field(3, 4)] | None
         c: Cents | None
@@ -378,22 +387,26 @@ def test_optional_spellings_and_type_aliases() -> None:
     assert Spellings.parse("    0123") == Spellings(None, None, Decimal("1.23"))
 
 
-def test_gaps() -> None:
-    @record(Fixed(length=20))
-    @dataclass
-    class Gappy(Record):
+# -- schema_of -------------------------------------------------------------------------
+
+
+def test_schema_public_members() -> None:
+    layout = Fixed(length=20)
+
+    class Gappy(Record, layout=layout):
         b: Annotated[str, Field(6, 8)]
         a: Annotated[str, Field(3, 4)]
         c: Annotated[str, Field(9, 12)]
 
-    assert schema_of(Gappy).gaps() == [(1, 2), (5, 5), (13, 20)]
-    assert schema_of(Gappy).length == 20
+    schema = schema_of(Gappy)
+    assert schema.record_type is Gappy
+    assert schema.layout is layout
+    assert schema.length == 20
+    assert schema.gaps() == [(1, 2), (5, 5), (13, 20)]
 
 
 def test_no_gaps_and_derived_length() -> None:
-    @record(Fixed())
-    @dataclass
-    class Dense(Record):
+    class Dense(Record, layout=Fixed()):
         a: Annotated[str, Field(1, 4)]
         b: Annotated[str, Field(5, 9)]
 
@@ -401,20 +414,7 @@ def test_no_gaps_and_derived_length() -> None:
     assert schema_of(Dense).length == 9
 
 
-def test_schema_of_a_non_record() -> None:
-    with pytest.raises(TypeError, match="is not a record class"):
-        schema_of(int)
-
-
-def test_undecorated_subclass_is_not_a_record() -> None:
-    @record(Fixed())
-    @dataclass
-    class Parent(Record):
-        x: Annotated[str, Field(1, 2)]
-
-    @dataclass
-    class Child(Parent):
-        y: Annotated[str, Field(3, 4)] = ""
-
-    with pytest.raises(TypeError, match="Child'> is not a record class"):
-        Child.parse("abcd")
+@pytest.mark.parametrize("cls", [int, Record])
+def test_schema_of_a_non_record(cls: type) -> None:
+    with pytest.raises(TypeError, match="is not a record class; subclass Record with layout="):
+        schema_of(cls)
