@@ -91,11 +91,11 @@ Field(
     fmt: str | None = None,        # date/datetime/time strftime format
     align: Literal["left", "right"] | None = None,  # Fixed only; default: left for str, right for numbers
     pad: str | None = None,        # Fixed only; single char; default " " (numbers may set "0")
-    implied_decimals: int = 0,     # Decimal/int: "0001234" with 2 -> Decimal("12.34")
+    implied_decimals: int = 0,     # Decimal only: "0001234" with 2 -> Decimal("12.34")
     signed: Literal["leading", "trailing", "overpunch"] | None = None,
     true_values: tuple[str, ...] = ("Y", "1", "T", "TRUE"),   # bool only, case-insensitive
     false_values: tuple[str, ...] = ("N", "0", "F", "FALSE"),
-    null_values: tuple[str, ...] = ("",),   # after stripping; maps to None for Optional fields
+    null_values: tuple[str, ...] = ("",),   # after stripping; Optional fields only: maps to None
     strip: bool = True,            # strip pad chars on read (Fixed) / whitespace (Delimited)
     const: bool = False,           # value must equal the dataclass default on read
     converter: Converter | None = None,  # custom; overrides built-in conversion
@@ -190,17 +190,23 @@ Built-in converters, selected from the field's annotated type (after unwrapping 
 | Type | Read | Write | Relevant options |
 |---|---|---|---|
 | `str` | as-is (after strip) | as-is | `strip`, `align`, `pad` |
-| `int` | `int(text)` | `str(v)` | `signed`, `implied_decimals` (error if non-zero) |
+| `int` | `int(text)` | `str(v)` | `signed` |
 | `Decimal` | exact parse | exact, fixed digits when `implied_decimals > 0` | `implied_decimals`, `signed` |
-| `float` | `float(text)` | `repr`-style shortest form | `implied_decimals`, `signed` |
+| `float` | `float(text)` | `repr`-style shortest form | `signed` |
 | `bool` | membership in true/false values | first of `true_values` / `false_values` | `true_values`, `false_values` |
 | `date` / `datetime` / `time` | `strptime(fmt)`; ISO if no `fmt` | `strftime(fmt)`; ISO if no `fmt` | `fmt` |
 | `enum.Enum` subclass | by **value** (str/int coerced) | `.value` | — |
 | `Literal[...]` | must be one of the literals | as-is | — |
 
-**Null handling.** For `T | None` fields, a stripped value in `null_values` becomes `None`. On write, `None` becomes an empty field (Delimited) or an all-`pad` field (Fixed). For non-Optional fields, a null value is a `ParseError` unless the dataclass field has a default, in which case the default is used.
+**Null handling.** `null_values` applies **only to Optional fields** (`T | None`):
 
-**Implied decimals.** `"0001234"` with `implied_decimals=2` → `Decimal("12.34")`. On write, scale exactly and raise `FormatError` if the value has more precision than allowed (no rounding).
+- **Optional field:** a stripped value in `null_values` reads as `None`. On write, `None` becomes an empty field (Delimited) or an all-`pad` field (Fixed).
+- **Required `str` field:** a blank value reads as `""`. Blank text is ordinary data (empty memo, no middle initial), not an error. `null_values` is not consulted, so a literal `"NULL"` in a required `str` field reads as `"NULL"`. On write, `""` becomes an empty field or an all-`pad` field.
+- **Any other required field** (`int`, `Decimal`, `date`, `bool`, …): a blank value uses the dataclass default if there is one, and is otherwise a `ParseError`. There is no sensible value to invent.
+
+Round-trip note: for a `str | None` field, `""` and `None` both write as blank and read back as `None`. Hypothesis strategies for Optional `str` fields should generate `None` or non-blank text.
+
+**Implied decimals.** `Decimal` fields only. `"0001234"` with `implied_decimals=2` → `Decimal("12.34")`. On write, scale exactly and raise `FormatError` if the value has more precision than allowed (no rounding). Not allowed on `float`: most decimal fractions have no exact float value (`0.29 * 100 == 28.999999999999996`), which breaks the no-rounding guarantee. Not allowed on `int`: an `int` can't hold the fraction.
 
 **Signs.**
 - `leading` / `trailing`: an explicit `+`/`-` character occupies a position within the field width.
@@ -247,7 +253,7 @@ The `errors=` option on `read`:
 - **Fixed:** any field missing `start`/`end`; `start < 1`; `end < start`; two fields' ranges **overlap**; `max(end) > length` when `length` is set; `pad`/`fill` not exactly one character.
 - **Delimited:** any field has `start`/`end`/`align`/`pad`; duplicate `column` names.
 - `const=True` on a field with no default.
-- `implied_decimals > 0` on a non-numeric type, or on `int`.
+- `implied_decimals > 0` on any type other than `Decimal` (including `int` and `float`).
 - `fmt` on a non-temporal type.
 - Unsupported type annotation with no `converter`.
 
@@ -333,6 +339,7 @@ uv add --optional pydantic pydantic
 
 - **Round-trip property tests (Hypothesis):** for generated instances of representative record classes, `parse(format(obj)) == obj`. For generated valid lines, `format(parse(line)) == line`.
 - Every row of the §6 conversion table has read and write tests, including null, overflow, and sign cases.
+- Null handling (§6): blank Optional field → `None`; blank required `str` → `""`; blank required non-`str` → default if present, else `ParseError`; a value in `null_values` on a required `str` is read literally.
 - Overpunch: all 20 sign characters, both directions.
 - Every §8 validation rule has a test that asserts `SchemaError` and checks its message.
 - Error messages: snapshot-style tests for `str(ParseError)`.
