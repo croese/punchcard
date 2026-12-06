@@ -1,5 +1,5 @@
 [project]
-name = "punchcard"
+name = "pypunchcard"
 version = "0.0.1"
 description = "Read and write delimited and fixed-width files as typed Python dataclasses"
 readme = "README.md"
@@ -33,6 +33,10 @@ Issues = "https://github.com/croese/punchcard/issues"
 [build-system]
 requires = ["uv_build>=0.13.10,<0.14.0"]
 build-backend = "uv_build"
+
+# Published as "pypunchcard" (the "punchcard" name is held on PyPI); imported as "punchcard".
+[tool.uv.build-backend]
+module-name = "punchcard"
 
 [dependency-groups]
 dev = [

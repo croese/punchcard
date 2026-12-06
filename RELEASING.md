@@ -1,5 +1,9 @@
 # Releasing punchcard
 
+The package is published on PyPI as **`pypunchcard`** and imported as
+`punchcard`. The `punchcard` name on PyPI is held by another (quarantined)
+project.
+
 Releases go to PyPI from GitHub Actions ([`publish.yml`](.github/workflows/publish.yml))
 using [Trusted Publishing](https://docs.pypi.org/trusted-publishers/), so no
 API token is needed.
@@ -17,7 +21,7 @@ API token is needed.
 
    | Field             | pypi.org      | test.pypi.org |
    | ----------------- | ------------- | ------------- |
-   | PyPI project name | `punchcard`   | `punchcard`   |
+   | PyPI project name | `pypunchcard` | `pypunchcard` |
    | Owner             | `croese`      | `croese`      |
    | Repository name   | `punchcard`   | `punchcard`   |
    | Workflow name     | `publish.yml` | `publish.yml` |
@@ -38,7 +42,7 @@ API token is needed.
    ```sh
    uv run --isolated --no-project \
      --index https://test.pypi.org/simple/ --index-strategy unsafe-best-match \
-     --with punchcard python -c "import punchcard; print(punchcard.__doc__)"
+     --with pypunchcard python -c "import punchcard; print(punchcard.__doc__)"
    ```
 
 TestPyPI, like PyPI, never accepts the same version twice. To repeat the dry
@@ -49,11 +53,14 @@ run, bump the version first, for example with `uv version 0.0.2rc1`.
 Pending items. Remove each one once it's done.
 
 - **Claim the name early.** `pyproject.toml` is at `0.0.1` for this. After
-  the one-time setup, release `v0.0.1` as soon as the repo is on GitHub, even
-  before milestone 1, so nobody else takes `punchcard`. If PyPI rejects the
-  name, fall back to `pypunchcard` as the distribution name (see
-  [docs/design.md](docs/design.md) §12) and update the publisher, the workflow URLs and
-  this file.
+  the one-time setup, release `v0.0.1`, even before milestone 1, so nobody
+  else takes `pypunchcard`.
+
+- **Optional: request `punchcard` under PEP 541.** The bare name is held by a
+  quarantined project with no files. A name request at
+  [github.com/pypi/support](https://github.com/pypi/support) may free it,
+  usually after weeks or months. If it's granted, publishing under both names
+  is possible, but keep `pypunchcard` working for existing users.
 
 - **Delete the placeholder test.** `tests/test_package.py` only exists so CI
   has something to run. Remove it once milestone 1 adds real tests.

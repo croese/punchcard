@@ -2,7 +2,7 @@
 
 # punchcard — Design Document
 
-> **Name:** `punchcard`, chosen by the owner. Unclaimed on PyPI as of 2026-12-06. See [Naming](#12-naming).
+> **Name:** imported as `punchcard`; published on PyPI as **`pypunchcard`**. See [Naming](#12-naming).
 
 ## 1. Summary
 
@@ -345,22 +345,28 @@ uv add --optional pydantic pydantic
 1. **Core fixed-width:** `Field`, `Fixed`, `@record`, schema validation, str/int/Decimal/date converters, `parse`/`format`/`read`/`write`, errors with `errors="raise"`.
 2. **Delimited:** `Delimited` layout, header handling, quoting via `csv`.
 3. **Completeness:** remaining converters (bool, enum, Literal, float, time, datetime, signs, overpunch), custom converters, `errors="skip"|"collect"`, `MultiRecord`.
-4. **Polish:** README with a NACHA-style worked example (logo from `logo/punchcard-logo.svg` at the top), docs for every option, optional `punchcard.pydantic` adapter behind an extra (`uv add punchcard[pydantic]` / `pip install punchcard[pydantic]` for users), and the first PyPI release.
+4. **Polish:** README with a NACHA-style worked example (logo from `logo/punchcard-logo.svg` at the top), docs for every option, optional `punchcard.pydantic` adapter behind an extra (`pip install pypunchcard[pydantic]` for users), and the first PyPI release.
 
 Each milestone should merge with CI green: `uv run pytest`, `uv run mypy`, `uv run ruff check .`, and `uv run ruff format --check .`.
 
 ## 12. Naming
 
-The package name is **`punchcard`**, a nod to the fixed-column records this library handles. The import name, distribution name, and repo name are all `punchcard`.
-
-PyPI check on 2026-12-06 (HTTP status from `pypi.org/pypi/<name>/json`):
-
-| Name | Status |
+| | Name |
 |---|---|
-| `punchcard` / `punch-card` | 404, unclaimed |
-| `punchcards` | **taken** by an unrelated project |
+| Import name / Python package | `punchcard` (`src/punchcard/`) |
+| PyPI distribution | **`pypunchcard`** (`pip install pypunchcard`) |
+| GitHub repo | `croese/punchcard` |
 
-PyPI's similarity rule covers separators and look-alike characters, not plurals, so `punchcard` should be accepted. Still, **register it early** by releasing `v0.0.1` through the publish workflow before significant work (see `RELEASING.md`). If PyPI refuses it, fall back to `pypunchcard` (also unclaimed) as the distribution name and keep `import punchcard`. In the README, make the difference from `punchcards` clear.
+The bare `punchcard` name on PyPI is held by a **quarantined** project with no files, so it can't be used. `pyproject.toml` sets `name = "pypunchcard"`, and `[tool.uv.build-backend] module-name = "punchcard"` tells `uv_build` to package `src/punchcard/`. Always write `import punchcard` in code and docs, and `pypunchcard` only in install instructions and PyPI URLs. In the README, make the difference from the unrelated `punchcards` project clear.
+
+Checked 2026-12-06 with the Simple API (`/simple/<name>/`). The JSON API returns 404 for release-less projects and missed the quarantined one.
+
+| Name | pypi.org | Note |
+|---|---|---|
+| `punchcard` | held (quarantined) | Optional PEP 541 request; see `RELEASING.md` |
+| `punch-card` | blocked | Too similar to `punchcard` |
+| `punchcard-py`, `punchcards` | taken | — |
+| `pypunchcard` | **free, chosen** | Claim it with a `v0.0.1` release (see `RELEASING.md`) |
 
 ## 13. Open questions (owner to decide; implement the stated default meanwhile)
 

@@ -48,7 +48,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: testpypi
-      url: https://test.pypi.org/project/punchcard/
+      url: https://test.pypi.org/project/pypunchcard/
     permissions:
       id-token: write
     steps:
@@ -67,7 +67,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: pypi
-      url: https://pypi.org/project/punchcard/
+      url: https://pypi.org/project/pypunchcard/
     permissions:
       id-token: write
     steps:

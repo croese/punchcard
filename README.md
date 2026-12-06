@@ -4,4 +4,12 @@
 
 Read and write delimited and fixed-width files as typed Python dataclasses.
 
+```sh
+pip install pypunchcard
+```
+
+```python
+import punchcard
+```
+
 > Early development. See [docs/design.md](docs/design.md) for the plan.
