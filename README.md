@@ -12,4 +12,4 @@ pip install pypunchcard
 import punchcard
 ```
 
-> Early development. See [docs/design.md](docs/design.md) for the plan.
+> Early development. See [docs/example.md](docs/example.md) for a worked example of what works today, and [docs/design.md](docs/design.md) for the plan.
