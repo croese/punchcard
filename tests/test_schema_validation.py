@@ -130,6 +130,26 @@ def test_align_value() -> None:
             name: Annotated[str, Field(1, 4, align=bad)]
 
 
+@pytest.mark.parametrize(("pad", "align"), [("0", "right"), ("*", "left"), (".", "right")])
+def test_text_with_a_non_space_pad_must_set_strip_false(pad: str, align: Any) -> None:
+    with check(
+        f"Bad.code: a str field with pad {pad!r} must set strip=False; stripping would also "
+        f"delete {pad!r} characters that belong to the text"
+    ):
+
+        class Bad(Record, layout=Fixed()):
+            code: Annotated[str, Field(1, 6, align=align, pad=pad)]
+
+
+def test_non_space_pad_is_allowed_with_strip_false_and_on_numbers() -> None:
+    class Fine(Record, layout=Fixed()):
+        code: Annotated[str, Field(1, 6, align="right", pad="0", strip=False)]
+        spaced: Annotated[str, Field(7, 8, pad=" ")]
+        n: Annotated[int, Field(9, 12, pad="*")]
+
+    assert Fine.parse("000012ab**12") == Fine("000012", "ab", 12)
+
+
 def test_left_aligned_number_cannot_be_zero_padded() -> None:
     with check("Bad.n: a left-aligned number cannot be padded with '0'"):
 

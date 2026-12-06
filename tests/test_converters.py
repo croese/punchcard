@@ -15,7 +15,7 @@ from punchcard import Field, Fixed, FormatError, ParseError, Record
 
 class Text(Record, layout=Fixed()):
     left: Annotated[str, Field(1, 6)]
-    right: Annotated[str, Field(7, 12, align="right", pad="*")]
+    right: Annotated[str, Field(7, 12, align="right")]
     raw: Annotated[str, Field(13, 16, strip=False)]
     maybe: Annotated[str | None, Field(17, 20)] = None
     na: Annotated[str | None, Field(21, 24, null_values=("N/A",))] = None
@@ -23,30 +23,44 @@ class Text(Record, layout=Fixed()):
 
 class TestStr:
     def test_read_strips_pad_on_the_padded_side_only(self) -> None:
-        rec = Text.parse("  ab  ***cd*xy  maybN/A ")
+        rec = Text.parse("  ab     cd xy  maybN/A ")
         assert rec.left == "  ab"
-        assert rec.right == "cd*"
+        assert rec.right == "cd "
         assert rec.raw == "xy  "
         assert rec.maybe == "mayb"
         assert rec.na is None
 
     def test_write_pads_and_aligns(self) -> None:
         line = Text.format(Text(left="ab", right="cd", raw="wxyz", maybe="m", na="n"))
-        assert line == "ab    ****cdwxyzm   n   "
+        assert line == "ab        cdwxyzm   n   "
 
     def test_null_reads_as_none_for_optional(self) -> None:
-        assert Text.parse("ab    ****cdwxyz").maybe is None
+        assert Text.parse("ab        cdwxyz").maybe is None
 
-    def test_none_writes_as_all_pad(self) -> None:
-        assert Text.format(Text("a", "b", "cdef")) == "a     *****bcdef        "
+    def test_none_writes_as_spaces(self) -> None:
+        assert Text.format(Text("a", "b", "cdef")) == "a          bcdef        "
 
     def test_blank_required_field_reads_as_empty_and_writes_as_all_pad(self) -> None:
-        rec = Text.parse("      ******wxyz")
+        rec = Text.parse(" " * 12 + "wxyz")
         assert (rec.left, rec.right) == ("", "")
-        assert Text.format(rec) == "      ******wxyz        "
+        assert Text.format(rec) == " " * 12 + "wxyz" + " " * 8
 
     def test_strip_false_keeps_blank_text(self) -> None:
-        assert Text.parse("ab    ****cd    ").raw == "    "
+        assert Text.parse("ab        cd    ").raw == "    "
+
+    def test_pad_at_the_padded_edge_does_not_survive_a_round_trip(self) -> None:
+        line = Text.format(Text(left="ab ", right=" cd", raw="x  y"))
+        assert line.startswith("ab        cdx  y")
+        rec = Text.parse(line)
+        assert (rec.left, rec.right, rec.raw) == ("ab", "cd", "x  y")
+
+    def test_zero_padded_text_with_strip_false_keeps_the_raw_text(self) -> None:
+        class Code(Record, layout=Fixed()):
+            code: Annotated[str, Field(1, 6, align="right", pad="0", strip=False)]
+
+        assert Code.parse("000012").code == "000012"
+        assert Code.format(Code("12")) == "000012"
+        assert Code.format(Code("0012")) == "000012"
 
     def test_overflow_is_a_format_error(self) -> None:
         with pytest.raises(FormatError, match="'abcdefg' is 7 characters, field width is 6"):
@@ -234,6 +248,32 @@ class TestDate:
         with pytest.raises(ParseError, match=message):
             Dates.parse(line)
 
+    @pytest.mark.parametrize(
+        ("line", "field", "raw", "expected"),
+        [
+            # §10 regressions: Python's parsers accept these; strict dates do not.
+            ("2026-12-062024111 ", "compact", "2024111 ", "format '%Y%m%d'"),
+            ("20240101  20270102", "iso", "20240101  ", r"an ISO date \(YYYY-MM-DD\)"),
+            ("2024-W01-120270102", "iso", "2024-W01-1", r"an ISO date \(YYYY-MM-DD\)"),
+        ],
+    )
+    def test_lenient_dates_are_rejected(
+        self, line: str, field: str, raw: str, expected: str
+    ) -> None:
+        with pytest.raises(
+            ParseError,
+            match=rf"field '{field}' .*could not parse '{raw}' as date: expected {expected}$",
+        ):
+            Dates.parse(line)
+
+    def test_strict_check_uses_the_fields_own_format(self) -> None:
+        class Loose(Record, layout=Fixed()):
+            when: Annotated[date, Field(1, 8, fmt="%d%m%Y")]
+
+        assert Loose.parse("06122026").when == date(2026, 12, 6)
+        with pytest.raises(ParseError, match="expected format '%d%m%Y'"):
+            Loose.parse("6122026 ")
+
     def test_datetime_is_rejected_on_write(self) -> None:
         moment: Any = datetime(2026, 12, 6, 9, 30)
         with pytest.raises(FormatError, match="expected date, got datetime"):
@@ -315,7 +355,7 @@ class TestNullHandling:
 
     def test_all_space_optional_field_is_none_whatever_the_pad_or_null_values(self) -> None:
         class Starred(Record, layout=Fixed()):
-            text: Annotated[str | None, Field(1, 4, pad="*", null_values=("N/A",))]
+            text: Annotated[str | None, Field(1, 4, pad="*", strip=False, null_values=("N/A",))]
             n: Annotated[int | None, Field(5, 8, pad="0", null_values=("N/A",))]
 
         assert Starred.parse(" " * 8) == Starred(None, None)
@@ -324,9 +364,10 @@ class TestNullHandling:
     def test_blank_optional_field_not_in_null_values_follows_the_required_rules(self) -> None:
         # "****" strips to blank but is not all spaces, and "" is not a null value here.
         class Starred(Record, layout=Fixed()):
-            text: Annotated[str | None, Field(1, 4, pad="*", null_values=("N/A",))]
-            n: Annotated[int | None, Field(5, 8, pad="*", null_values=("N/A",))] = 7
+            n: Annotated[int | None, Field(1, 4, pad="*", null_values=("N/A",))] = 7
+            text: Annotated[str | None, Field(5, 8, pad="*", strip=False, null_values=("N/A",))] = (
+                None
+            )
 
-        rec = Starred.parse("********")
-        assert (rec.text, rec.n) == ("", 7)
-        assert Starred.parse("N/A**N/A") == Starred(None, None)
+        assert Starred.parse("********") == Starred(7, "****")
+        assert Starred.parse("*N/AN/A*") == Starred(None, "N/A*")

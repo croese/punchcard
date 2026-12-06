@@ -27,7 +27,11 @@ class Field:
     align: Align | None = None
     """Fixed only. Default: left for text and dates, right for numbers."""
     pad: str | None = None
-    """Fixed only. One character. Default ``" "``; numbers may use ``"0"``."""
+    """Fixed only. One character. Default ``" "``; numbers may use ``"0"``.
+
+    A ``str`` field with any other pad must set ``strip=False``: stripping a pad such
+    as ``"0"`` would also delete zeros that belong to the text.
+    """
     implied_decimals: int = 0
     """Decimal only: ``"0001234"`` with 2 reads as ``Decimal("12.34")``."""
     null_values: tuple[str, ...] = ("",)
@@ -38,6 +42,13 @@ class Field:
     `ParseError` when there is none.
     """
     strip: bool = True
-    """Strip pad characters on read."""
+    """Fixed: on read, strip pad characters from the padded side only.
+
+    That is trailing pad for left-aligned fields and leading pad for right-aligned
+    ones. Pad characters at the padded edge of text therefore don't survive a round
+    trip: ``"ab "`` in a left-aligned field reads back as ``"ab"``. Leading spaces in
+    left-aligned text are kept. ``strip=False`` keeps the raw field text, padding
+    included.
+    """
     const: bool = False
     """The value must equal the dataclass default, on read and on write."""

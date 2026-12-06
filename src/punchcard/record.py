@@ -355,6 +355,11 @@ def _compile_field(
     pad = options.pad if options.pad is not None else " "
     if not isinstance(pad, str) or len(pad) != 1:
         raise fail(f"pad must be exactly one character, got {pad!r}")
+    if tp is str and pad != " " and options.strip:
+        raise fail(
+            f"a str field with pad {pad!r} must set strip=False; stripping would also "
+            f"delete {pad!r} characters that belong to the text"
+        )
     if numeric and pad.isdigit() and align == "left":
         raise fail(
             f"a left-aligned number cannot be padded with {pad!r}; it would change the value"
@@ -446,6 +451,10 @@ class Record:
             account: Annotated[str, Field(2, 17)]
             ...
 
+    Fixed-width text round-trips exactly except at its padded edge: ``"ab "`` in a
+    left-aligned field reads back as ``"ab"``, because the trailing space looks like
+    padding. Use ``Field(..., strip=False)`` to keep the raw text.
+
     Each subclass becomes a dataclass: every class argument other than ``layout``
     (``kw_only``, ``frozen``, ``order``, ``eq``, ...) is passed to
     `dataclasses.dataclass`. Don't also apply ``@dataclass``. The schema is
@@ -504,14 +513,19 @@ class Record:
         cls,
         source: Source,
         *,
-        encoding: str = "utf-8",
+        encoding: str = "utf-8-sig",
         errors: Literal["raise"] = "raise",
         skip_blank: bool = True,
     ) -> RecordReader[Self]:
         """Lazily read records from a path, open text file, or iterable of lines.
 
-        Blank (empty or whitespace-only) lines are skipped unless `skip_blank` is false.
+        Empty lines (nothing but a line ending) are skipped unless `skip_blank` is
+        false. A line of spaces is a record, e.g. one whose fields are all ``None``.
         Line numbers in errors count every physical line, skipped ones included.
+
+        The default encoding, ``utf-8-sig``, ignores a leading byte-order mark and reads
+        plain UTF-8 identically. It applies only when `source` is a path; an open file
+        is read with whatever encoding it was opened with.
 
         The result is always a context manager. Closing it closes the file only when
         `source` is a path; a file or iterable you passed in is never closed.
@@ -547,7 +561,7 @@ class Record:
 
 def _read[T](schema: Schema[T], source: Source, encoding: str, skip_blank: bool) -> Generator[T]:
     for line_no, line in iter_lines(source, encoding):
-        if skip_blank and not line.strip():
+        if skip_blank and not strip_terminator(line):  # a line of spaces is a record
             continue
         yield schema.parse(line, line_no=line_no)
 

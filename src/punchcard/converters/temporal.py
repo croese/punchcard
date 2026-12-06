@@ -1,4 +1,4 @@
-"""Date converters. Milestone 3 adds datetime and time here."""
+"""Date converters. Milestone 3 adds datetime and time here, with the same strict check."""
 
 from datetime import date, datetime
 from typing import override
@@ -13,17 +13,29 @@ class DateConverter(BuiltinConverter[date]):
     def __init__(self, fmt: str | None = None) -> None:
         self.fmt = fmt
 
+    @property
+    def _expected(self) -> str:
+        return (
+            "expected an ISO date (YYYY-MM-DD)"
+            if self.fmt is None
+            else (f"expected format {self.fmt!r}")
+        )
+
     @override
     def parse(self, text: str) -> date:
-        if self.fmt is None:
-            try:
-                return date.fromisoformat(text)
-            except ValueError:
-                raise ValueError("expected an ISO date (YYYY-MM-DD)") from None
         try:
-            return datetime.strptime(text, self.fmt).date()
+            if self.fmt is None:
+                value = date.fromisoformat(text)
+            else:
+                value = datetime.strptime(text, self.fmt).date()
         except ValueError:
-            raise ValueError(f"expected format {self.fmt!r}") from None
+            raise ValueError(self._expected) from None
+        # Strict (§6): the parsers are lenient. strptime reads "2024111" with %Y%m%d as
+        # 2024-11-01, and fromisoformat accepts "20240101" and "2024-W01-1". Accept only
+        # text that formats back exactly, which also guarantees format(parse(x)) == x.
+        if self.format(value) != text:
+            raise ValueError(self._expected)
+        return value
 
     @override
     def format(self, value: date) -> str:

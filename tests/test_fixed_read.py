@@ -143,10 +143,48 @@ def test_read_with_encoding(tmp_path: Path) -> None:
     assert next(Detail.read(path, encoding="latin-1")).name == "Zoë"
 
 
-def test_blank_lines_are_skipped_and_still_counted() -> None:
-    lines = ["\n", DETAIL_LINE + "\n", "   \n", detail_line(record_type="7") + "\n"]
-    with pytest.raises(ParseError, match=r"^line 4, field 'record_type'"):
+def test_empty_lines_are_skipped_and_still_counted() -> None:
+    lines = ["\n", DETAIL_LINE + "\n", "\r\n", "\r", "", detail_line(record_type="7") + "\n"]
+    with pytest.raises(ParseError, match=r"^line 6, field 'record_type'"):
         list(Detail.read(lines))
+
+
+def test_a_line_of_spaces_is_a_record_not_a_blank_line() -> None:
+    with pytest.raises(ParseError, match=r"^line 2, field 'record_type'"):
+        list(Detail.read([DETAIL_LINE + "\n", " " * 94 + "\n"]))
+
+
+class Sparse(Record, layout=Fixed(length=12)):
+    name: Annotated[str | None, Field(1, 6)] = None
+    count: Annotated[int | None, Field(7, 12, pad="0")] = None
+
+
+def test_all_none_record_reads_back_with_the_same_count(tmp_path: Path) -> None:
+    # §10 regression: an all-None record is written as a line of spaces.
+    path = tmp_path / "sparse.txt"
+    records = [Sparse("a", 1), Sparse(), Sparse("c", None)]
+    assert Sparse.write(path, records) == 3
+    assert path.read_text().splitlines()[1] == " " * 12
+    assert list(Sparse.read(path)) == records
+
+
+def test_utf8_bom_is_ignored_by_default(tmp_path: Path) -> None:
+    # §10 regression: Windows tools often start UTF-8 files with a byte-order mark.
+    path = tmp_path / "bom.txt"
+    path.write_bytes(b"\xef\xbb\xbf" + f"{DETAIL_LINE}\n{DETAIL_LINE}\n".encode())
+    assert list(Detail.read(path)) == [DETAIL, DETAIL]
+
+
+def test_file_without_bom_reads_the_same_with_the_default_encoding(tmp_path: Path) -> None:
+    path = tmp_path / "plain.txt"
+    path.write_text(detail_line(name="Zoë") + "\n", encoding="utf-8")
+    assert next(Detail.read(path)).name == "Zoë"
+
+
+def test_write_does_not_add_a_bom(tmp_path: Path) -> None:
+    path = tmp_path / "out.txt"
+    Detail.write(path, [DETAIL])
+    assert path.read_bytes().startswith(DETAIL_LINE[:10].encode())
 
 
 def test_blank_lines_kept_with_skip_blank_false() -> None:
