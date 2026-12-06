@@ -73,7 +73,7 @@ class Customer(Record, layout=Delimited(sep="|", header=True)):
 ```
 
 - **Subclassing `Record` is the only way to declare a record.** There is no `@record` decorator. `Record` is marked with `typing.dataclass_transform` (PEP 681), and its `__init_subclass__` turns each subclass into a dataclass and compiles its schema. Type checkers therefore see the generated `__init__`, and the classmethods `parse`, `format`, `read` and `write` are typed with `Self` (so `Detail.parse(...)` is a `Detail`).
-- `layout=` is **required**. Every other class argument is passed through to `dataclasses.dataclass` (`kw_only`, `frozen`, `slots`, `order`, `eq`, …).
+- `layout=` is **required**. Every other class argument is passed through to `dataclasses.dataclass` (`kw_only`, `frozen`, `order`, `eq`, …), **except `slots` and `weakref_slot`**, which raise `SchemaError`. `dataclass(slots=True)` has to build a new class, and `__init_subclass__` can't replace the class being defined. Streaming reads already keep memory low, so slots aren't needed in v1. If they're wanted later, a metaclass can add them without breaking existing record classes (see §13).
 - Don't apply `@dataclass` to a record class: `Record` already does. Document this; detecting it is not required.
 - A subclass of a record class is itself a record and must pass its own `layout=` (it may reuse the parent's). Fields are inherited following normal dataclass rules.
 - Fields without `Annotated[..., Field(...)]` are allowed **only for `Delimited`**, with default options.
@@ -276,6 +276,7 @@ The `errors=` option on `read`:
 - Unsupported type annotation with no `converter`.
 - A field named `parse`, `format`, `read`, `write`, or any other attribute `Record` defines.
 - A `Record` subclass without `layout=`, or with something that isn't a layout.
+- `slots=True` or `weakref_slot=True` as a class argument (§5.1).
 
 The implementation may add further checks that catch definite mistakes. Each extra check needs a test and a clear message.
 
@@ -401,4 +402,4 @@ Checked 2026-12-06 with the Simple API (`/simple/<name>/`). The JSON API returns
 
 1. Should `Fixed(on_short=...)` default to `"pad"` or `"error"`? Many real files trim trailing spaces, so **default `"pad"`**.
 2. Should `const` mismatches in `MultiRecord` be redundant with the discriminator? **Default: still enforced.**
-3. Should record classes default to `slots=True`? **Default: no; users pass `slots=True` as a class argument if they want it.**
+3. ~~Should record classes support `slots=True`?~~ **Decided: no, not in v1** (§5.1). Adding it later means giving `Record` a metaclass, which is backward compatible but stops records from mixing in classes with their own metaclass (such as `ABC`). Revisit only if users need records held in memory in bulk.
