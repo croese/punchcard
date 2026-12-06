@@ -73,7 +73,7 @@ class Customer(Record, layout=Delimited(sep="|", header=True)):
 ```
 
 - **Subclassing `Record` is the only way to declare a record.** There is no `@record` decorator. `Record` is marked with `typing.dataclass_transform` (PEP 681), and its `__init_subclass__` turns each subclass into a dataclass and compiles its schema. Type checkers therefore see the generated `__init__`, and the classmethods `parse`, `format`, `read` and `write` are typed with `Self` (so `Detail.parse(...)` is a `Detail`).
-- `layout=` is **required**. Every other class argument is passed through to `dataclasses.dataclass` (`kw_only`, `frozen`, `slots`, `order`, `eq`, …).
+- `layout=` is **required**. Every other class argument is passed through to `dataclasses.dataclass` (`kw_only`, `frozen`, `order`, `eq`, …), **except `slots` and `weakref_slot`**, which raise `SchemaError`. `dataclass(slots=True)` has to build a new class, and `__init_subclass__` can't replace the class being defined. Streaming reads already keep memory low, so slots aren't needed in v1. If they're wanted later, a metaclass can add them without breaking existing record classes (see §13).
 - Don't apply `@dataclass` to a record class: `Record` already does. Document this; detecting it is not required.
 - A subclass of a record class is itself a record and must pass its own `layout=` (it may reuse the parent's). Fields are inherited following normal dataclass rules.
 - Fields without `Annotated[..., Field(...)]` are allowed **only for `Delimited`**, with default options.
@@ -118,6 +118,8 @@ Rules:
 - In a `Delimited` record, `start`, `end`, `align`, and `pad` are **forbidden**.
 - Positional `Field(1, 1)` means `start=1, end=1`.
 - **Stripping (Fixed):** only the padded side is stripped: trailing pad for left-aligned fields, leading pad for right-aligned ones. Leading spaces in left-aligned text survive, which round trips need.
+- **Pad characters at the padded edge of text are lost.** `"ab "` in a left-aligned field reads back as `"ab"` (likewise leading pad in right-aligned text). That's inherent to fixed-width files; user docs must say so, and round-trip tests must not generate such values. Set `strip=False` to keep the raw text.
+- **A `str` field with a non-space `pad` must set `strip=False`**, otherwise `SchemaError`. Stripping a pad like `"0"` deletes real data: `"0012"` zero-padded to `"000012"` would read back as `"12"`. Numeric fields are unaffected (`"000012"` is still 12).
 
 ### 5.3 Layouts
 
@@ -145,7 +147,7 @@ Delimited(
 ### 5.4 Reading
 
 ```python
-Customer.read(source, *, encoding="utf-8", errors="raise", skip_blank=True) -> RecordReader[Customer]
+Customer.read(source, *, encoding="utf-8-sig", errors="raise", skip_blank=True) -> RecordReader[Customer]
 Customer.parse(line: str, *, line_no: int | None = None) -> Customer
 ```
 
@@ -156,7 +158,8 @@ Customer.parse(line: str, *, line_no: int | None = None) -> Customer
       first = next(rows)
   ```
 - Line endings (`\n`, `\r\n`, `\r`) are stripped before parsing a fixed-width line. Delimited parsing uses `newline=""` as the `csv` module requires.
-- Blank lines: skipped by default. Configurable via `skip_blank: bool = True` on `read`.
+- Empty lines: skipped by default (`skip_blank=True`). Only lines that are **empty after removing the line ending** are skipped. A line of spaces is data: a record whose fields are all `None` or blank is written that way, and must read back. Line numbers in errors still count every physical line.
+- The default read encoding is **`utf-8-sig`**, so a leading byte-order mark (common from Windows tools) is ignored. It reads BOM-less UTF-8 identically. `write` defaults to plain `utf-8` (no BOM). The BOM is only handled when punchcard opens the file from a path; a caller-supplied file uses whatever encoding the caller opened it with.
 
 ### 5.5 Writing
 
@@ -211,6 +214,8 @@ Built-in converters, selected from the field's annotated type (after unwrapping 
 | `Literal[...]` | must be one of the literals | as-is | — |
 
 **Number text.** Numeric fields accept ASCII digits only, plus a single `.` for `Decimal`/`float` without `implied_decimals`, and a sign only as `signed=` allows. Reject everything else that Python's own parsers would accept: Unicode digits (`"١٢"`), underscores (`"1_000"`), exponents, and inner whitespace. Until signs land in milestone 3, numeric fields are unsigned.
+
+**Strict dates.** After a date is parsed, it is formatted again with the same `fmt` (or ISO) and the result must equal the field text exactly, otherwise `ParseError`. Python's parsers are lenient: `strptime` reads `"2024111"` with `%Y%m%d` as 2024-11-01 (it could equally be January 11), and `date.fromisoformat` accepts `"20240101"` and week dates such as `"2024-W01-1"`. The check rejects all of these, and it guarantees `format(parse(line)) == line`. Apply the same check to `datetime` and `time` in milestone 3.
 
 **Years.** With `%Y` in `fmt`, only years 1000–9999 are supported: `strftime` writes years below 1000 differently by platform (`"0999"` on macOS, `"999"` on Linux). ISO formatting (no `fmt`) always writes four digits.
 
@@ -273,9 +278,11 @@ The `errors=` option on `read`:
 - `const=True` on a field with no default.
 - `implied_decimals > 0` on any type other than `Decimal` (including `int` and `float`).
 - `fmt` on a non-temporal type.
+- A `str` field with a non-space `pad` and `strip=True` (§5.2).
 - Unsupported type annotation with no `converter`.
 - A field named `parse`, `format`, `read`, `write`, or any other attribute `Record` defines.
 - A `Record` subclass without `layout=`, or with something that isn't a layout.
+- `slots=True` or `weakref_slot=True` as a class argument (§5.1).
 
 The implementation may add further checks that catch definite mistakes. Each extra check needs a test and a clear message.
 
@@ -361,6 +368,7 @@ uv add --optional pydantic pydantic
 
 - **Round-trip property tests (Hypothesis):** for generated instances of representative record classes, `parse(format(obj)) == obj`. For generated valid lines, `format(parse(line)) == line`. Keep generated dates within years 1000–9999 for `%Y` formats (§6).
 - Every row of the §6 conversion table has read and write tests, including null, overflow, and sign cases.
+- Regression tests: a malformed date such as `"2024111"` with `%Y%m%d` and a non-extended ISO date are `ParseError`s; a file containing a record whose line is all spaces reads back with the same record count it was written with; a UTF-8 file with a BOM reads correctly.
 - Null handling (§6): blank Optional field → `None`; blank required `str` → `""`; blank required non-`str` → default if present, else `ParseError`; a value in `null_values` on a required `str` is read literally.
 - Overpunch: all 20 sign characters, both directions.
 - Every §8 validation rule has a test that asserts `SchemaError` and checks its message.
@@ -401,4 +409,4 @@ Checked 2026-12-06 with the Simple API (`/simple/<name>/`). The JSON API returns
 
 1. Should `Fixed(on_short=...)` default to `"pad"` or `"error"`? Many real files trim trailing spaces, so **default `"pad"`**.
 2. Should `const` mismatches in `MultiRecord` be redundant with the discriminator? **Default: still enforced.**
-3. Should record classes default to `slots=True`? **Default: no; users pass `slots=True` as a class argument if they want it.**
+3. ~~Should record classes support `slots=True`?~~ **Decided: no, not in v1** (§5.1). Adding it later means giving `Record` a metaclass, which is backward compatible but stops records from mixing in classes with their own metaclass (such as `ABC`). Revisit only if users need records held in memory in bulk.
