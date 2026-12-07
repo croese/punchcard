@@ -8,11 +8,11 @@ The rules for turning field text into a value and back, including null handling 
 
 import dataclasses
 from abc import ABC, abstractmethod
-from collections.abc import Generator, Iterable
+from collections.abc import Callable, Generator, Iterable
 from dataclasses import MISSING
 from decimal import Decimal
 from types import NoneType, UnionType
-from typing import Any, Final, Union, get_args, get_origin, get_type_hints
+from typing import Any, Final, Literal, TypeGuard, Union, get_args, get_origin, get_type_hints
 
 from punchcard import converters
 from punchcard.converters import BuiltinConverter
@@ -138,7 +138,13 @@ class Schema[T](ABC):
     def format(self, obj: object, *, line_no: int | None = None) -> str: ...
 
     @abstractmethod
-    def read(self, source: Source, encoding: str, skip_blank: bool) -> Generator[T]: ...
+    def read(self, source: Source, encoding: str, skip_blank: bool) -> Generator[T | ParseError]:
+        """Records, and a `ParseError` in place of each bad one.
+
+        Errors are yielded, not raised, so that `RecordReader` can skip or collect them
+        and carry on. A problem that makes the rest of the input unreadable (a
+        Delimited header that doesn't match) is raised.
+        """
 
     def write(self, out: Writable, records: Iterable[object], newline: str) -> int:
         """Write one line per record. Returns the number of records written."""
@@ -177,10 +183,12 @@ def type_name(tp: object) -> str:
         return "None"
     if get_origin(tp) in (Union, UnionType):
         return " | ".join(type_name(arg) for arg in get_args(tp))
-    return tp.__name__ if type(tp) is type else repr(tp)
+    if get_origin(tp) is Literal:
+        return f"Literal[{', '.join(repr(arg) for arg in get_args(tp))}]"
+    return tp.__name__ if isinstance(tp, type) else repr(tp)
 
 
-def is_int(value: object) -> bool:
+def is_int(value: object) -> TypeGuard[int]:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
@@ -263,15 +271,97 @@ def _check_common(owner: str, spec: FieldSpec, reserved: frozenset[str]) -> None
     if implied > 0 and tp is not Decimal:
         raise fail(f"implied_decimals only applies to Decimal fields, not {type_name(tp)}")
 
-    if not converters.is_supported(tp):
-        raise fail(f"unsupported type {type_name(tp)}; supported types are str, int, Decimal, date")
-    if options.fmt is not None and not converters.is_temporal(tp):
-        raise fail(f"fmt only applies to date fields, not {type_name(tp)}")
-    if isinstance(options.null_values, str) or not all(
-        isinstance(v, str) for v in options.null_values
-    ):
+    if options.converter is not None:
+        _check_converter(fail, options)
+    else:
+        _check_builtin(fail, tp, options)
+    if not _is_str_tuple(options.null_values):
         raise fail(f"null_values must be a tuple of strings, got {options.null_values!r}")
     if options.const and not (
         spec.dc_field.default is not MISSING or spec.dc_field.default_factory is not MISSING
     ):
         raise fail("const=True needs a default value to compare against")
+
+
+_FIELD_DEFAULTS: Final = Field()
+
+
+def _check_converter(fail: Callable[[str], SchemaError], options: Field) -> None:
+    conv = options.converter
+    if not (callable(getattr(conv, "parse", None)) and callable(getattr(conv, "format", None))):
+        raise fail(f"converter must have parse() and format() methods, got {conv!r}")
+    replaced = [
+        name
+        for name, is_set in (
+            ("fmt", options.fmt is not None),
+            ("implied_decimals", options.implied_decimals != 0),
+            ("signed", options.signed is not None),
+            ("true_values", options.true_values != _FIELD_DEFAULTS.true_values),
+            ("false_values", options.false_values != _FIELD_DEFAULTS.false_values),
+        )
+        if is_set
+    ]
+    if replaced:
+        raise fail(
+            f"{', '.join(replaced)} can't be combined with a converter, which replaces "
+            "the built-in conversion; handle it in the converter"
+        )
+
+
+def _check_builtin(fail: Callable[[str], SchemaError], tp: Any, options: Field) -> None:
+    if not converters.is_supported(tp):
+        raise fail(
+            f"unsupported type {type_name(tp)}; supported types are "
+            f"{converters.SUPPORTED_NAMES}, or pass Field(converter=...)"
+        )
+    if problem := converters.choice_problem(tp):
+        raise fail(problem)
+    if options.fmt is not None and not converters.is_temporal(tp):
+        raise fail(f"fmt only applies to date, datetime and time fields, not {type_name(tp)}")
+    if options.signed is not None:
+        if options.signed not in converters.SIGNED:
+            raise fail(
+                "signed must be 'minus', 'leading', 'trailing' or 'overpunch', got "
+                f"{options.signed!r}"
+            )
+        if not converters.takes_signed(tp):
+            raise fail(
+                "signed only applies to int, Decimal and float fields, and an Enum or "
+                f"Literal of int values, not {type_name(tp)}"
+            )
+    elif negative := [v for v in converters.choice_values(tp) or () if is_int(v) and v < 0]:
+        raise fail(
+            f"{type_name(tp)} has the negative value {negative[0]}, which an unsigned field "
+            'can\'t hold; set signed="minus" (or another signed style)'
+        )
+    if tp is bool:
+        _check_bool_values(fail, options)
+    elif (
+        options.true_values != _FIELD_DEFAULTS.true_values
+        or options.false_values != _FIELD_DEFAULTS.false_values
+    ):
+        raise fail(f"true_values and false_values only apply to bool fields, not {type_name(tp)}")
+
+
+def _check_bool_values(fail: Callable[[str], SchemaError], options: Field) -> None:
+    for name in ("true_values", "false_values"):
+        values = getattr(options, name)
+        if not _is_str_tuple(values) or not values:
+            raise fail(f"{name} must be a non-empty tuple of strings, got {values!r}")
+        if "" in values:
+            raise fail(
+                f"{name} can't contain '': a blank field never reaches the converter "
+                "(it's None when Optional, otherwise the field's default)"
+            )
+    both = {v.casefold() for v in options.true_values} & {
+        v.casefold() for v in options.false_values
+    }
+    if both:
+        raise fail(
+            f"{', '.join(repr(v) for v in sorted(both))} is in both true_values and "
+            "false_values (they are compared ignoring case)"
+        )
+
+
+def _is_str_tuple(values: object) -> bool:
+    return isinstance(values, tuple) and all(isinstance(v, str) for v in values)

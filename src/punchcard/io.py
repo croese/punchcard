@@ -4,7 +4,9 @@ import os
 from collections.abc import Generator, Iterable, Iterator
 from contextlib import contextmanager
 from types import TracebackType
-from typing import Protocol, Self, override
+from typing import Literal, Protocol, Self, override
+
+from punchcard.errors import ErrorGroup, ParseError
 
 type Source = str | os.PathLike[str] | Iterable[str]
 """A path (opened and closed by punchcard), an open text file, or any iterable of lines."""
@@ -66,23 +68,66 @@ def open_dest(dest: Dest, encoding: str) -> Iterator[Writable]:
         yield dest
 
 
+type OnError = Literal["raise", "skip", "collect"]
+
+ON_ERROR: tuple[OnError, ...] = ("raise", "skip", "collect")
+
+
 class RecordReader[T](Iterator[T]):
     """The lazy iterator returned by ``read``.
 
     Lines are read and parsed one at a time, so memory stays constant however large
-    the file. It is always a context manager, whatever the source. Leaving the
-    ``with`` block (or calling `close`) closes the file only if ``read`` opened it
-    from a path; for a file or iterable you passed in, closing does nothing to it.
-    Nothing is opened until the first record is requested, so a missing file raises
-    on first use.
+    the file (except with ``errors="collect"``, below). It is always a context manager,
+    whatever the source. Leaving the ``with`` block (or calling `close`) closes the
+    file only if ``read`` opened it from a path; for a file or iterable you passed in,
+    closing does nothing to it. Nothing is opened until the first record is
+    requested, so a missing file raises on first use.
+
+    What a bad line does depends on ``read(errors=...)``:
+
+    - ``"raise"`` (default): the `ParseError` is raised and reading stops.
+    - ``"skip"``: the line is dropped and its error appended to `errors`.
+    - ``"collect"``: like ``"skip"``, and each good record is also appended to
+      `records`. When the input is exhausted, an `ErrorGroup` of every error is raised
+      if there was any; stopping early (``break``, `close`) raises nothing. `records`
+      keeps every record in memory, so use ``"skip"`` for files too large for that.
+
+    Problems that make the rest of the input unreadable, such as a Delimited header
+    that doesn't match, are raised whatever the mode.
     """
 
-    def __init__(self, records: Generator[T]) -> None:
-        self._records = records
+    errors: list[ParseError]
+    """With ``errors="skip"`` or ``"collect"``: the error of every bad line so far."""
+    records: list[T]
+    """With ``errors="collect"``: every good record so far. Empty otherwise."""
+
+    def __init__(self, items: Generator[T | ParseError], errors: OnError = "raise") -> None:
+        self._items = items
+        self._mode = errors
+        self._finished = False
+        self.errors = []
+        self.records = []
 
     @override
     def __next__(self) -> T:
-        return next(self._records)
+        while True:
+            try:
+                item = next(self._items)
+            except StopIteration:
+                if self.errors and self._mode == "collect" and not self._finished:
+                    self._finished = True
+                    count = len(self.errors)
+                    noun = "line" if count == 1 else "lines"
+                    raise ErrorGroup(f"{count} {noun} could not be read", self.errors) from None
+                raise
+            if not isinstance(item, ParseError):
+                if self._mode == "collect":
+                    self.records.append(item)
+                return item
+            if self._mode == "raise":
+                self.close()
+                raise item
+            self.errors.append(item)
 
     @override
     def __iter__(self) -> Self:
@@ -92,8 +137,11 @@ class RecordReader[T](Iterator[T]):
         """Stop reading. Closes the file if ``read`` opened it from a path.
 
         A file or iterable you passed in is left as it is: closing does nothing to it.
+        With ``errors="collect"``, a reader closed early raises no `ErrorGroup`; its
+        `errors` still holds what was found.
         """
-        self._records.close()
+        self._finished = True
+        self._items.close()
 
     def __enter__(self) -> Self:
         return self
@@ -105,3 +153,8 @@ class RecordReader[T](Iterator[T]):
         tb: TracebackType | None,
     ) -> None:
         self.close()
+
+
+def check_on_error(errors: object) -> None:
+    if errors not in ON_ERROR:
+        raise ValueError(f"errors must be 'raise', 'skip' or 'collect', got {errors!r}")

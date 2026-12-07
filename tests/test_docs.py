@@ -32,7 +32,7 @@ def test_example_links_point_at_headings() -> None:
 
 
 def test_example_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.chdir(tmp_path)  # the example writes payments.txt and customers.psv
+    monkeypatch.chdir(tmp_path)  # the example writes payments.txt, customers.psv and batch.txt
     namespace: dict[str, Any] = {"__name__": "docs_example"}
     blocks = _BLOCK.findall(EXAMPLE.read_text(encoding="utf-8"))
     for number, block in enumerate(blocks, start=1):

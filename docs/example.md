@@ -4,9 +4,9 @@ A worked example of everything punchcard supports so far. It follows one
 fixed-width payments file from definition to reading, writing and error handling,
 then a pipe-delimited customer file with a header row.
 
-**Status:** milestone 2, fixed-width and delimited records. More types and
-multi-record files arrive in milestone 3. See
-[What's not here yet](#whats-not-here-yet).
+**Status:** milestone 3: fixed-width and delimited records, every built-in type,
+signed numbers, custom converters, skipping bad lines, and files that mix record
+types. See [What's not here yet](#whats-not-here-yet).
 
 Every code block on this page runs, in order, as part of the test suite
 (`tests/test_docs.py`). If the library changes and an example stops being true,
@@ -30,9 +30,17 @@ the tests fail.
 9. [Delimited files](#9-delimited-files): [Headers](#headers), [Errors](#errors),
    [Layout options](#layout-options)
 
+**Beyond text and numbers**
+
+10. [More types](#10-more-types)
+11. [Signed numbers](#11-signed-numbers)
+12. [Custom converters](#12-custom-converters)
+13. [Bad lines: skip or collect](#13-bad-lines-skip-or-collect)
+14. [Files with several record types](#14-files-with-several-record-types)
+
 **Reference**
 
-10. [Types](#10-types)
+15. [Types](#15-types)
 - [What's not here yet](#whats-not-here-yet)
 
 ## 1. Describe the record
@@ -499,23 +507,400 @@ else:
     raise AssertionError("expected a SchemaError")
 ```
 
-## 10. Types
+## 10. More types
+
+Besides `str`, `int`, `Decimal` and `date`, fields can be `bool`, `float`, `datetime`,
+`time`, an `Enum`, or a `Literal`:
+
+```python
+import enum
+from datetime import datetime, time
+from typing import Literal
+
+
+class Status(enum.StrEnum):
+    ACTIVE = "A"
+    CLOSED = "C"
+
+
+class Account(Record, layout=Delimited()):
+    number: str
+    status: Status
+    tier: Literal[1, 2, 3]
+    overdraft: bool
+    rate: float
+    opened: datetime
+    cutoff: Annotated[time, Field(fmt="%H%M")]
+
+
+account = Account("ACC-1", Status.ACTIVE, 2, False, 0.035, datetime(2026, 12, 6, 9, 30), time(17))
+account_line = Account.format(account)
+assert account_line == "ACC-1,A,2,N,0.035,2026-12-06T09:30:00,1700"
+assert Account.parse(account_line) == account
+```
+
+- **`bool`** reads any of `true_values` (`Y`, `1`, `T`, `TRUE`) or `false_values`
+  (`N`, `0`, `F`, `FALSE`), in any case, and writes the first of each. Set your own
+  with `Field(true_values=("yes",), false_values=("no",))`.
+- **`float`** reads plain decimal text and writes the shortest text that reads back
+  as the same float, never with an exponent: `1e-7` is written as `0.0000001`. An
+  `int` value is written as a float (`3.0`). For money, use `Decimal`.
+- **An `Enum`** is read and written by its value. The values must be all `str` or all
+  `int`.
+- **A `Literal`** must be one of its values, also all `str` or all `int`. Enums and
+  `Literal`s with `int` values behave like numbers: right-aligned in fixed-width files,
+  they can be zero-padded, and they take `signed=` ([section 11](#11-signed-numbers)).
+  One with a negative value needs it.
+- **`datetime` and `time`** use ISO 8601 by default (`2026-12-06T09:30:00`, `17:00:00`),
+  or `fmt`. Like dates, they must match exactly. Without `fmt`,
+  `"2026-12-06 09:30:00"` (a space instead of `T`) is rejected rather than guessed.
+
+```python
+try:
+    Account.parse("ACC-1,A,2,maybe,0.035,2026-12-06T09:30:00,1700")
+except ParseError as error:
+    assert error.reason == (
+        "could not parse 'maybe' as bool: expected one of "
+        "'Y', '1', 'T', 'TRUE', 'N', '0', 'F', 'FALSE' (any case)"
+    )
+else:
+    raise AssertionError("expected a ParseError")
+```
+
+## 11. Signed numbers
+
+Numbers are unsigned unless you say otherwise. A sign on read is a `ParseError`, and
+a negative value on write is a `FormatError`:
+
+```python
+from dataclasses import replace
+
+try:
+    Payment.format(replace(payment, amount=Decimal("-1.00")))
+except FormatError as error:
+    assert error.reason == (
+        'negative value -1.00 in an unsigned field (set signed="minus" to allow it)'
+    )
+else:
+    raise AssertionError("expected a FormatError")
+```
+
+`signed=` adds a sign to an `int`, `Decimal` or `float` field:
+
+- `"minus"`: a `-` before negative numbers only, the usual style in CSV files.
+  Positive numbers have no sign, and a `+` on read is a `ParseError`, so every line
+  writes back exactly as it was read.
+- `"leading"` and `"trailing"`: a `+` or `-` before or after the digits. It counts
+  toward the field width.
+- `"overpunch"`: the last digit carries the sign, as in mainframe zoned decimals.
+  `{` and `A`–`I` are +0 to +9; `}` and `J`–`R` are −0 to −9.
+
+```python
+class Adjustment(Record, layout=Fixed()):
+    delta: Annotated[int, Field(1, 6, signed="leading", pad="0")]
+    fee: Annotated[Decimal, Field(7, 12, signed="trailing", implied_decimals=2)]
+    balance: Annotated[Decimal, Field(13, 20, signed="overpunch", implied_decimals=2, pad="0")]
+
+
+adjustment = Adjustment(delta=-42, fee=Decimal("1.50"), balance=Decimal("-1234.56"))
+assert Adjustment.format(adjustment) == "-00042  150+0012345O"
+assert Adjustment.parse("-00042  150+0012345O") == adjustment
+```
+
+Writing always emits the sign, `+` included. Zero padding goes between a leading
+sign and the digits (`-00042`). Reading also accepts plain digits as positive:
+
+```python
+assert Adjustment.parse("000042   1500012345{") == Adjustment(
+    delta=42, fee=Decimal("1.50"), balance=Decimal("1234.50")
+)
+```
+
+With `"minus"` only negative numbers get a sign. Zero padding still goes after it:
+
+```python
+class Transfer(Record, layout=Delimited()):
+    amount: Annotated[Decimal, Field(signed="minus")]
+    days: Annotated[int, Field(signed="minus")]
+
+
+assert Transfer.format(Transfer(Decimal("-12.50"), 3)) == "-12.50,3"
+assert Transfer.parse("-12.50,3") == Transfer(Decimal("-12.50"), 3)
+
+
+class Ledger(Record, layout=Fixed()):
+    change: Annotated[int, Field(1, 8, signed="minus", pad="0")]
+
+
+assert Ledger.format(Ledger(-1234)) == "-0001234"
+assert Ledger.format(Ledger(1234)) == "00001234"
+```
+
+## 12. Custom converters
+
+For a format the built-in types don't cover, pass any object with `parse` and
+`format` methods as `Field(converter=...)`. It works with any annotation:
+
+```python
+class Hex:
+    def parse(self, text: str) -> int:
+        return int(text, 16)
+
+    def format(self, value: int) -> str:
+        return f"{value:X}"
+
+
+class Packet(Record, layout=Fixed()):
+    flags: Annotated[int, Field(1, 4, converter=Hex())]
+    length: Annotated[int, Field(5, 8, pad="0")]
+
+
+assert Packet.format(Packet(flags=255, length=12)) == "FF  0012"
+assert Packet.parse("FF  0012") == Packet(255, 12)
+```
+
+`parse` gets the text after stripping and null handling, and `format` returns text
+that punchcard then pads and aligns. A converter field is left-aligned unless you set
+`align`. Raise `ValueError` for input you can't convert. punchcard turns it into a
+`ParseError` or `FormatError` that names the line and field:
+
+```python
+try:
+    Packet.parse("zz  0012", line_no=7)
+except ParseError as error:
+    assert str(error) == (
+        "line 7, field 'flags' (cols 1-4): could not parse 'zz  ' as int: "
+        "invalid literal for int() with base 16: 'zz'"
+    )
+else:
+    raise AssertionError("expected a ParseError")
+```
+
+A converter replaces the built-in conversion, so `fmt`, `implied_decimals`, `signed`,
+`true_values` and `false_values` can't be combined with it.
+
+A converter is also the way to read a format punchcard is strict about. ISO
+timestamps that write UTC as `Z` (`2026-12-07T09:30:00Z`) are rejected by a plain
+`datetime` field, because Python writes that offset back as `+00:00`, not `Z`:
+
+```python
+class Event(Record, layout=Delimited()):
+    name: str
+    at: datetime
+
+
+try:
+    Event.parse("deploy,2026-12-07T09:30:00Z")
+except ParseError as error:
+    assert error.field == "at"
+else:
+    raise AssertionError("expected a ParseError")
+```
+
+Built-in support for `Z` is planned for a later version. Until then, a short converter
+reads and writes it:
+
+```python
+from datetime import UTC
+
+
+class UtcZ:
+    """An aware datetime written in UTC with a "Z", such as 2026-12-07T09:30:00Z."""
+
+    def parse(self, text: str) -> datetime:
+        value = datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+        if self.format(value) != text:  # strptime also accepts "2026-12-7T9:30:00Z"
+            raise ValueError("expected YYYY-MM-DDTHH:MM:SSZ")
+        return value
+
+    def format(self, value: datetime) -> str:
+        if value.tzinfo is None:
+            raise ValueError("a naive datetime has no UTC time")
+        return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class UtcEvent(Record, layout=Delimited()):
+    name: str
+    at: Annotated[datetime, Field(converter=UtcZ())]
+
+
+event = UtcEvent.parse("deploy,2026-12-07T09:30:00Z")
+assert event.at == datetime(2026, 12, 7, 9, 30, tzinfo=UTC)
+assert UtcEvent.format(event) == "deploy,2026-12-07T09:30:00Z"
+```
+
+## 13. Bad lines: skip or collect
+
+By default `read` raises at the first bad line. `errors="skip"` drops bad lines and
+keeps reading. Each line's error goes on the reader's `errors` list:
+
+```python
+lines = [Payment.format(payment), bad, Payment.format(payment)]  # `bad` is from section 5
+
+reader = Payment.read(lines, errors="skip")
+assert list(reader) == [payment, payment]
+assert [str(e) for e in reader.errors] == [
+    "line 2, field 'amount' (cols 12-21): could not parse '00012A4567' as Decimal"
+]
+```
+
+`errors="collect"` reads every line, then raises one `ErrorGroup` with all the errors
+at the end. The good records are kept on the reader's `records` list, so the whole
+file's good records are in memory. Use `"skip"` for files too large for that.
+
+```python
+from punchcard import ErrorGroup
+
+reader = Payment.read(lines, errors="collect")
+try:
+    for p in reader:
+        pass
+except ErrorGroup as group:
+    assert [e.line_no for e in group.exceptions] == [2]
+else:
+    raise AssertionError("expected an ErrorGroup")
+assert reader.records == [payment, payment]
+```
+
+`ErrorGroup` is both a `PunchcardError` and an `ExceptionGroup`, so
+`except* ParseError` catches it too. Some problems end the read in any mode,
+because nothing after them can be trusted, such as a delimited header that doesn't
+match.
+
+## 14. Files with several record types
+
+Many files mix record types: a header line, detail lines, and a trailer. Declare one
+class per type, then tell `MultiRecord` where the type code is and which class each
+code means:
+
+```python
+from punchcard import MultiRecord, RawLine
+
+
+def cents(start: int, end: int) -> Field:
+    """Money as zero-padded cents, as used by several of the record types."""
+    return Field(start, end, implied_decimals=2, align="right", pad="0")
+
+
+class BatchStart(Record, layout=Fixed(length=20)):
+    kind: Annotated[str, Field(1, 1, const=True)] = "H"
+    batch: Annotated[str, Field(2, 9)] = ""
+    run_date: Annotated[date, Field(10, 17, fmt="%Y%m%d")] = date(2026, 12, 6)
+
+
+class Line(Record, layout=Fixed(length=20)):
+    kind: Annotated[str, Field(1, 1, const=True)] = "D"
+    amount: Annotated[Decimal, Field(2, 11, implied_decimals=2, signed="overpunch", pad="0")] = (
+        Decimal(0)
+    )
+
+
+class BatchEnd(Record, layout=Fixed(length=20)):
+    kind: Annotated[str, Field(1, 1, const=True)] = "T"
+    count: Annotated[int, Field(2, 7, pad="0")] = 0
+    total: Annotated[Decimal, cents(8, 17)] = Decimal(0)
+
+
+batch_file = MultiRecord[BatchStart | Line | BatchEnd](
+    discriminator=Field(1, 1),
+    types={"H": BatchStart, "D": Line, "T": BatchEnd},
+)
+
+batch = [
+    BatchStart(batch="B-17"),
+    Line(amount=Decimal("19.99")),
+    Line(amount=Decimal("-5.00")),
+    BatchEnd(count=2, total=Decimal("14.99")),
+]
+assert batch_file.write("batch.txt", batch) == 4
+with open("batch.txt", encoding="utf-8") as f:
+    assert f.read() == (
+        "HB-17    20261206   \nD000000199I         \nD000000050}         \nT0000020000001499   \n"
+    )
+```
+
+Each line is parsed by the class its code selects. `match` is a natural way to handle
+the results:
+
+```python
+total = Decimal(0)
+for record in batch_file.read("batch.txt"):
+    match record:
+        case Line(amount=amount):
+            total += amount
+        case BatchEnd(count=count, total=expected):
+            assert count == 2
+            assert total == expected
+assert total == Decimal("14.99")
+```
+
+A code that isn't in `types` is a `ParseError` by default. Pass `on_unknown="skip"`
+to drop such lines, or `on_unknown="raw"` to get each one as a `RawLine`. `write`
+writes a `RawLine` back unchanged, so unknown lines can pass through a
+read-modify-write:
+
+```python
+passthrough = MultiRecord[BatchStart | Line | BatchEnd](
+    Field(1, 1), {"H": BatchStart, "D": Line, "T": BatchEnd}, on_unknown="raw"
+)
+records = list(passthrough.read(["HB-17    20261206\n", "Xsomething else\n"]))
+assert records[1] == RawLine(line_no=2, text="Xsomething else")
+```
+
+Some rules:
+
+- All the types must be `Fixed`, or all `Delimited`. For delimited files the
+  discriminator is a 1-based column number, such as `discriminator=1`. Delimited
+  types can't have a header, and they must use the same `sep`, `quotechar`,
+  `escapechar` and `quoting`.
+- Fixed types may have different lengths, but then each must declare `length`.
+- `read` takes the same `errors=` and `skip_blank=` options as `Record.read`.
+- A `const` field at the discriminator, like `kind` here, must match the type's code.
+  Otherwise the lines a type writes would be read back as another type (see below).
+- `MultiRecord[BatchStart | Line | BatchEnd](...)` tells a type checker which records
+  `read` returns. Without it, mypy can't work out the type from the dict.
+
+```python
+try:
+    MultiRecord(Field(1, 1), {"H": BatchStart, "X": Line})
+except SchemaError as error:
+    assert str(error) == (
+        "MultiRecord type 'X' is Line, but its constant field 'kind' at the "
+        "discriminator (cols 1-1) writes 'D'; the code and the constant must agree"
+    )
+else:
+    raise AssertionError("expected a SchemaError")
+```
+
+`cents` above is a plain function that returns a `Field`, so options shared by several
+fields are written once. A type alias can't carry them yet: an alias such as
+`Annotated[Decimal, Field(implied_decimals=2)]` combined with a field's own
+`Field(8, 17)` would be two `Field`s in one annotation, which is a `SchemaError`.
+
+## 15. Types
 
 | Annotation | Read | Write | Options |
 |---|---|---|---|
 | `str` | as-is, after stripping (fixed-width: the padded side; delimited: surrounding whitespace) | as-is | `align`, `pad`, `strip` |
-| `int` | ASCII digits | digits | `pad` (e.g. `"0"`) |
-| `Decimal` | exact; `12.34`, or `1234` with `implied_decimals=2` | exact, never rounded | `implied_decimals`, `pad` |
+| `int` | ASCII digits | digits | `pad` (e.g. `"0"`), `signed` |
+| `Decimal` | exact; `12.34`, or `1234` with `implied_decimals=2` | exact, never rounded | `implied_decimals`, `pad`, `signed` |
+| `float` | plain decimal text | shortest exact text, no exponent | `pad`, `signed` |
+| `bool` | any of `true_values` / `false_values`, any case | the first of each | `true_values`, `false_values` |
 | `date` | `fmt`, or ISO `YYYY-MM-DD`; must match exactly | `fmt`, or ISO | `fmt` |
+| `datetime` | `fmt`, or ISO `YYYY-MM-DDTHH:MM:SS`; must match exactly | `fmt`, or ISO | `fmt` |
+| `time` | `fmt`, or ISO `HH:MM:SS`; must match exactly | `fmt`, or ISO | `fmt` |
+| an `Enum` | by value | `.value` | `signed`, for `int` values |
+| `Literal[...]` | one of the values | as-is | `signed`, for `int` values |
+| anything | your converter's `parse` | your converter's `format` | `converter` |
 
-Any of these can be made optional with `| None`. Numbers are unsigned for now. With
-`%Y` in `fmt`, years must be 1000–9999.
+Any of these can be made optional with `| None`. With `%Y` in `fmt`, years must be
+1000–9999. ISO timestamps with `Z` for UTC need a converter for now
+([section 12](#12-custom-converters)).
 
 ## What's not here yet
 
 | Coming in | What |
 |---|---|
-| Milestone 3 | `bool`, `float`, enums, `Literal`, `datetime`, `time`; signed numbers and overpunch; custom converters; `errors="skip"` and `"collect"`; `MultiRecord` for header/detail/trailer files |
 | Milestone 4 | Full option reference, the optional pydantic adapter, and the first PyPI release |
 
 The full plan is in [design.md](design.md).

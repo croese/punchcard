@@ -12,8 +12,20 @@ from datetime import date
 from decimal import Decimal
 from typing import Annotated, assert_type
 
-from models import DETAIL, Account, Customer, Detail
-from punchcard import Field, Fixed, Record, RecordReader, Schema, schema_of
+from models import ACH_RECORDS, DETAIL, Account, Customer, Detail, Entry, FileHeader
+from punchcard import (
+    Converter,
+    ErrorGroup,
+    Field,
+    Fixed,
+    MultiRecord,
+    ParseError,
+    RawLine,
+    Record,
+    RecordReader,
+    Schema,
+    schema_of,
+)
 
 
 def read_is_typed() -> None:
@@ -72,3 +84,52 @@ def delimited_records_are_typed() -> None:
     Customer(1, "Ann", date(2026, 1, 5))
     Customer(1, "Ann")  # type: ignore[call-arg]
     Customer("1", "Ann", date(2026, 1, 5))  # type: ignore[arg-type]
+
+
+def error_modes_are_typed() -> None:
+    reader = Detail.read("payments.txt", errors="collect")
+    assert_type(reader.records, list[Detail])
+    assert_type(reader.errors, list[ParseError])
+    Detail.read("payments.txt", errors="ignore")  # type: ignore[arg-type]
+    try:
+        list(reader)
+    except ErrorGroup as group:
+        assert_type(group.exceptions, tuple[ParseError, ...])
+        assert_type(group.exceptions[0].line_no, int | None)
+
+
+def multirecord_is_typed() -> None:
+    ach = MultiRecord[FileHeader | Entry](Field(1, 1), {"1": FileHeader, "6": Entry})
+    rows = ach.read("payments.ach")
+    assert_type(rows, RecordReader[FileHeader | Entry | RawLine])
+    for row in rows:
+        match row:
+            case Entry():
+                assert_type(row, Entry)
+            case FileHeader():
+                assert_type(row, FileHeader)
+            case RawLine(line_no=line_no):
+                assert_type(line_no, int)
+    header = ACH_RECORDS[0]
+    assert isinstance(header, FileHeader)
+    assert_type(ach.write("out.ach", [header, RawLine(2, "7...")]), int)
+    ach.write("out.ach", [ACH_RECORDS[1]])  # type: ignore[list-item]  # a BatchHeader
+    MultiRecord[Entry](Field(1, 1), {"6": Entry}, on_unknown="keep")  # type: ignore[arg-type]
+    MultiRecord(Field(1, 1), {"1": str})  # type: ignore[type-var]
+
+
+class Upper:
+    def parse(self, text: str) -> str:
+        return text.upper()
+
+    def format(self, value: str) -> str:
+        return value.lower()
+
+
+def converters_and_new_options_are_typed() -> None:
+    converter: Converter[str] = Upper()
+    Field(converter=converter)
+    Field(signed="overpunch")
+    Field(signed="minus")
+    Field(signed="both")  # type: ignore[arg-type]
+    Field(true_values=("J",), false_values=("N",))

@@ -1,9 +1,20 @@
 """`Field`: per-field options, attached with ``typing.Annotated``, and reading them back."""
 
-from dataclasses import KW_ONLY, dataclass
+from dataclasses import KW_ONLY, dataclass, fields
 from types import NoneType, UnionType
-from typing import Annotated, Any, Literal, TypeAliasType, Union, get_args, get_origin
+from typing import (
+    Annotated,
+    Any,
+    Literal,
+    TypeAliasType,
+    Union,
+    get_args,
+    get_origin,
+    override,
+)
 
+from punchcard.converters.base import Converter
+from punchcard.converters.numeric import Signed
 from punchcard.errors import SchemaError
 
 type Align = Literal["left", "right"]
@@ -30,7 +41,7 @@ class Field:
     column: str | None = None
     """Delimited only: the header name. Default: the field name."""
     fmt: str | None = None
-    """`strftime` / `strptime` format for dates. ISO 8601 when omitted."""
+    """`strftime` / `strptime` format for date, datetime and time. ISO 8601 when omitted."""
     align: Align | None = None
     """Fixed only. Default: left for text and dates, right for numbers."""
     pad: str | None = None
@@ -41,6 +52,20 @@ class Field:
     """
     implied_decimals: int = 0
     """Decimal only: ``"0001234"`` with 2 reads as ``Decimal("12.34")``."""
+    signed: Signed | None = None
+    """int, Decimal and float, and an Enum or Literal of int values. Unsigned when
+    omitted: a sign on read and a negative value on write are errors.
+
+    ``"minus"``: a ``-`` before negative numbers only; a ``+`` on read is an error.
+    ``"leading"`` / ``"trailing"``: a ``+`` or ``-`` before / after the digits, part of
+    the field width. ``"overpunch"``: the last digit carries the sign (zoned decimal:
+    ``{``, ``A``-``I`` positive; ``}``, ``J``-``R`` negative). Except for ``"minus"``,
+    writing always emits the sign and reading also accepts plain digits, as positive.
+    """
+    true_values: tuple[str, ...] = ("Y", "1", "T", "TRUE")
+    """bool only: text that reads as True, in any case. The first is written."""
+    false_values: tuple[str, ...] = ("N", "0", "F", "FALSE")
+    """bool only: text that reads as False, in any case. The first is written."""
     null_values: tuple[str, ...] = ("",)
     """Optional fields only: stripped values that read as ``None``.
 
@@ -64,6 +89,29 @@ class Field:
     """
     const: bool = False
     """The value must equal the dataclass default, on read and on write."""
+    converter: Converter[Any] | None = None
+    """A custom `Converter`: replaces the built-in conversion, for any annotation.
+
+    It gets the text after strip and null handling and returns text before pad and
+    align. Options that configure built-in conversion (`fmt`, `implied_decimals`,
+    `signed`, `true_values`, `false_values`) can't be combined with it.
+    """
+
+    @override
+    def __repr__(self) -> str:
+        """Only the options that differ from their defaults: ``Field(1, 4, pad='0')``."""
+        parts: list[str] = []
+        if self.start is not None or self.end is not None:
+            parts.append(repr(self.start))
+            if self.end is not None:
+                parts.append(repr(self.end))
+        for f in fields(self):
+            if f.name in ("start", "end"):
+                continue
+            value = getattr(self, f.name)
+            if value != f.default:
+                parts.append(f"{f.name}={value!r}")
+        return f"Field({', '.join(parts)})"
 
 
 def unwrap(owner: str, annotation: Any) -> tuple[Any, Field | None, bool]:

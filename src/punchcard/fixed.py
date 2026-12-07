@@ -46,6 +46,10 @@ class FixedField(CompiledField):
     def fit(self, text: str) -> str:
         if self.align == "left":
             return text.ljust(self.width, self.pad)
+        if self._pad_is_digit_on_number and text[:1] in ("+", "-"):
+            # Zero padding goes between a leading sign and the digits: "-0001234",
+            # not "000-1234", which would not read back as a number.
+            return text[0] + text[1:].rjust(self.width - 1, self.pad)
         return text.rjust(self.width, self.pad)
 
 
@@ -77,12 +81,17 @@ class FixedSchema[T](Schema[T]):
     # -- reading ---------------------------------------------------------------------
 
     @override
-    def read(self, source: Source, encoding: str, skip_blank: bool) -> Generator[T]:
+    def read(self, source: Source, encoding: str, skip_blank: bool) -> Generator[T | ParseError]:
         with closing(iter_lines(source, encoding)) as lines:
             for line_no, line in lines:
                 if skip_blank and not strip_terminator(line):  # a line of spaces is a record
                     continue
-                yield self.parse(line, line_no=line_no)
+                item: T | ParseError
+                try:
+                    item = self.parse(line, line_no=line_no)
+                except ParseError as error:
+                    item = error
+                yield item
 
     @override
     def parse(self, line: str, *, line_no: int | None = None) -> T:
@@ -119,10 +128,11 @@ class FixedSchema[T](Schema[T]):
         self.check_instance(obj, line_no)
         chars = list(self.layout.fill * self.length)
         for f in self.fields:
-            chars[f.start - 1 : f.end] = self._format_field(f, getattr(obj, f.name), line_no)
+            chars[f.start - 1 : f.end] = self.format_field(f, getattr(obj, f.name), line_no)
         return "".join(chars)
 
-    def _format_field(self, f: FixedField, value: Any, line_no: int | None) -> str:
+    def format_field(self, f: FixedField, value: Any, line_no: int | None = None) -> str:
+        """The field's text as `format` writes it, padded to its width."""
         try:
             text = f.to_text(value)
         except FieldProblem as problem:

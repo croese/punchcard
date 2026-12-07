@@ -2,12 +2,12 @@
 
 import dataclasses
 from collections.abc import Iterable
-from typing import Any, Final, Literal, Self, dataclass_transform
+from typing import Any, Final, Self, dataclass_transform
 
 from punchcard.delimited import compile_delimited
 from punchcard.errors import SchemaError
 from punchcard.fixed import compile_fixed
-from punchcard.io import NEWLINES, Dest, RecordReader, Source, open_dest
+from punchcard.io import NEWLINES, Dest, OnError, RecordReader, Source, check_on_error, open_dest
 from punchcard.layouts import Delimited, Fixed, Layout
 from punchcard.schema import Schema, field_specs
 
@@ -118,7 +118,7 @@ class Record:
         source: Source,
         *,
         encoding: str = "utf-8-sig",
-        errors: Literal["raise"] = "raise",
+        errors: OnError = "raise",
         skip_blank: bool = True,
     ) -> RecordReader[Self]:
         """Lazily read records from a path, open text file, or iterable of lines.
@@ -135,10 +135,14 @@ class Record:
 
         The result is always a context manager. Closing it closes the file only when
         `source` is a path; a file or iterable you passed in is never closed.
+
+        `errors` says what a bad line does: ``"raise"`` (stop with its `ParseError`),
+        ``"skip"`` (drop it; its error goes on the reader's ``errors`` list), or
+        ``"collect"`` (as skip, keep every record on the reader's ``records`` list, and
+        raise one `ErrorGroup` at the end). See `RecordReader`.
         """
-        if errors != "raise":
-            raise ValueError(f"errors={errors!r} is not supported yet; use errors='raise'")
-        return RecordReader(schema_of(cls).read(source, encoding, skip_blank))
+        check_on_error(errors)
+        return RecordReader(schema_of(cls).read(source, encoding, skip_blank), errors)
 
     @classmethod
     def write(
