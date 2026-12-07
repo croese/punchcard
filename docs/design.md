@@ -103,7 +103,7 @@ Field(
     align: Literal["left", "right"] | None = None,  # Fixed only; default: left for str, right for numbers
     pad: str | None = None,        # Fixed only; single char; default " " (numbers may set "0")
     implied_decimals: int = 0,     # Decimal only: "0001234" with 2 -> Decimal("12.34")
-    signed: Literal["leading", "trailing", "overpunch"] | None = None,
+    signed: Literal["minus", "leading", "trailing", "overpunch"] | None = None,
     true_values: tuple[str, ...] = ("Y", "1", "T", "TRUE"),   # bool only, case-insensitive
     false_values: tuple[str, ...] = ("N", "0", "F", "FALSE"),
     null_values: tuple[str, ...] = ("",),   # after stripping; Optional fields only: maps to None
@@ -201,7 +201,7 @@ Customer.format(obj: Customer) -> str   # single line, no terminator
 ```python
 from punchcard import MultiRecord
 
-ach = MultiRecord(
+ach = MultiRecord[FileHeader | BatchHeader | Detail | BatchControl | FileControl](
     discriminator=Field(
         1, 1
     ),  # Fixed: Field(start, end); Delimited: a 1-based column number, e.g. 1
@@ -223,8 +223,11 @@ ach.write("out.ach", records)  # dispatches by type(obj)
 - **Discriminator:** for Fixed types, `Field(start, end)`. For Delimited types, a plain `int`: the **1-based column number**, matching `column_index` in errors. Any other combination is a `SchemaError`.
 - **No headers:** a file with several record types has no single header row, so a Delimited type with `header=True` is a `SchemaError` in `MultiRecord`. All Delimited types must share the same `sep`, `quotechar`, `escapechar` and `quoting`, so every line splits the same way.
 - The discriminator value is read raw (stripped) and looked up in `types`. That class then parses the full line.
-- On write, each object is formatted by its own class. A type not in `types` raises `FormatError`.
-- **Out of scope for v1:** structural validation (e.g. "trailer must follow details"), and grouping records into nested batches. Note both as v2 ideas.
+- **Type codes and constants:** codes must be non-empty with no surrounding spaces (the code read from a line is stripped). If a type has a `const` field exactly at the discriminator (same `start`/`end` for Fixed, same column for Delimited), its default must equal that type's code, otherwise `SchemaError` when the `MultiRecord` is created. Without this, a `MultiRecord` writes files it can't read back. The same class may appear under several codes only if it has no such `const` field.
+- On write, each object is formatted by its own class. A `RawLine` is written as its text, unchanged, so unknown lines can pass through. Any other object whose exact type isn't in `types` (a subclass included) raises `FormatError`.
+- `MultiRecord` has no `parse` or `format`: with `on_unknown="skip"` there is no sensible result for a single line.
+- **Typing:** mypy can't infer the record type from a dict of different record classes, so write `MultiRecord[A | B | C](...)`. Records then come out typed as that union, and `match` narrows them. A type-parameter default (`[T: Record = Record]`) would make the annotation optional, but needs Python 3.13 syntax or a runtime `typing_extensions` dependency; add it when 3.13 is the minimum (§13).
+- **Out of scope for v1:** structural validation (e.g. "trailer must follow details"), and grouping records into nested batches. Both are v2 ideas (§13).
 
 ## 6. Type conversion
 
@@ -235,15 +238,19 @@ Built-in converters, selected from the field's annotated type (after unwrapping 
 | `str` | as-is (after strip) | as-is | `strip`, `align`, `pad` |
 | `int` | `int(text)` | `str(v)` | `signed` |
 | `Decimal` | exact parse | exact, fixed digits when `implied_decimals > 0` | `implied_decimals`, `signed` |
-| `float` | `float(text)` | `repr`-style shortest form | `signed` |
-| `bool` | membership in true/false values | first of `true_values` / `false_values` | `true_values`, `false_values` |
+| `float` | `float(text)`; text that would be `inf` is a `ParseError` | `repr`'s shortest digits in **positional** notation, always with a decimal point (`3.0`, `0.0000001`, never `1e-07`) | `signed` |
+| `bool` | membership in true/false values, ignoring case | first of `true_values` / `false_values` | `true_values`, `false_values` (bool only; non-empty, no `""`, no overlap ignoring case) |
 | `date` / `datetime` / `time` | `strptime(fmt)`; ISO if no `fmt` | `strftime(fmt)`; ISO if no `fmt` | `fmt` |
-| `enum.Enum` subclass | by **value** (str/int coerced) | `.value` | — |
-| `Literal[...]` | must be one of the literals | as-is | — |
+| `enum.Enum` subclass | by **value** | `.value` | `signed` for int values |
+| `Literal[...]` | must be one of the literals | as-is | `signed` for int values |
 
-**Number text.** Numeric fields accept ASCII digits only, plus a single `.` for `Decimal`/`float` without `implied_decimals`, and a sign only as `signed=` allows. Reject everything else that Python's own parsers would accept: Unicode digits (`"١٢"`), underscores (`"1_000"`), exponents, and inner whitespace. Until signs land in milestone 3, numeric fields are unsigned.
+**Enum and `Literal` values** must be all `str` or all `int`; `bool` values, mixed kinds and empty enums are a `SchemaError`. `str` values match exactly, case included. `int` values follow the int rules (leading zeros allowed, signs per `signed=`), and count as numbers: they right-align and may be zero-padded.
 
-**Strict dates.** After a date is parsed, it is formatted again with the same `fmt` (or ISO) and the result must equal the field text exactly, otherwise `ParseError`. Python's parsers are lenient: `strptime` reads `"2024111"` with `%Y%m%d` as 2024-11-01 (it could equally be January 11), and `date.fromisoformat` accepts `"20240101"` and week dates such as `"2024-W01-1"`. The check rejects all of these, and it guarantees `format(parse(line)) == line`. Apply the same check to `datetime` and `time` in milestone 3.
+**`float` values:** an `int` is accepted (type checkers allow an `int` where a `float` is expected) and written as a float. An `int` with no exact float value (such as `2**53 + 1`), or too large to convert at all (`10**400`), is a `FormatError`, never rounded and never an `OverflowError`.
+
+**Number text.** Numeric fields accept ASCII digits only, plus a single `.` for `Decimal`/`float` without `implied_decimals`, and a sign only as `signed=` allows. Reject everything else that Python's own parsers would accept: Unicode digits (`"١٢"`), underscores (`"1_000"`), exponents, and inner whitespace.
+
+**Strict dates.** After a date is parsed, it is formatted again with the same `fmt` (or ISO) and the result must equal the field text exactly, otherwise `ParseError`. Python's parsers are lenient: `strptime` reads `"2024111"` with `%Y%m%d` as 2024-11-01 (it could equally be January 11), and `date.fromisoformat` accepts `"20240101"` and week dates such as `"2024-W01-1"`. The check rejects all of these, and it guarantees `format(parse(line)) == line`. The same check applies to `datetime` and `time`. Without `fmt`, only canonical `isoformat()` text is accepted: `T` separator, seconds always present, offsets as `+05:30`. A UTC offset written as `Z` is therefore rejected, with or without `%z` (Python formats it back as `+0000`). Supporting `Z` is a v2 idea (§13); until then, document a custom converter for `Z` timestamps.
 
 **Years.** With `%Y` in `fmt`, only years 1000–9999 are supported: `strftime` writes years below 1000 differently by platform (`"0999"` on macOS, `"999"` on Linux). ISO formatting (no `fmt`) always writes four digits.
 
@@ -258,9 +265,11 @@ Round-trip note: for a `str | None` field, `""` and `None` both write as blank a
 **Implied decimals.** `Decimal` fields only. `"0001234"` with `implied_decimals=2` → `Decimal("12.34")`. On write, scale exactly and raise `FormatError` if the value has more precision than allowed (no rounding). Not allowed on `float`: most decimal fractions have no exact float value (`0.29 * 100 == 28.999999999999996`), which breaks the no-rounding guarantee. Not allowed on `int`: an `int` can't hold the fraction.
 
 **Signs.**
-- `leading` / `trailing`: an explicit `+`/`-` character occupies a position within the field width.
+- `minus`: a leading `-` for negative values only; positive values have no sign. Read accepts a leading `-` or plain digits, and **rejects `+`**, so `format(parse(line)) == line` holds. This is the usual style in CSV files. In a zero-padded Fixed field the padding goes after the sign: `-0001234` and `00001234`.
+- `leading` / `trailing`: an explicit `+`/`-` character occupies a position within the field width. Write **always** emits a sign, `+` included (COBOL `SIGN SEPARATE`). Read also accepts plain digits, as positive. With zero padding, a leading sign comes before the padding: `-0001234`, not `000-1234`.
 - `overpunch`: the last digit carries the sign using the standard zoned-decimal mapping (`{`=+0, `A`–`I`=+1..+9, `}`=−0, `J`–`R`=−1..−9). Read accepts plain digits as positive. Write always emits the overpunch character.
-- Unsigned fields reject negative values on write.
+- **Negative zero:** signed `Decimal` and `float` keep it (`Decimal("-0")` writes as `-0`, or `}` with overpunch). An `int` has no negative zero: `"-0"` reads as `0`.
+- Unsigned fields (`signed=None`, the default for every layout) reject a sign on read and a negative value on write. The error message suggests `signed="minus"`.
 
 **Custom converters.** Use a simple protocol:
 ```python
@@ -269,6 +278,11 @@ class Converter[T](Protocol):
     def format(self, value: T) -> str: ...
 ```
 A converter receives the text **after** strip/null handling and returns the text **before** pad/align. Raising `ValueError` inside a converter becomes a `ParseError` / `FormatError` with full context.
+
+- A converter is **never called with `None`**: null handling (§6) happens first.
+- **Blank text follows the annotated type:** a required `str` field passes `""` to the converter; any other required field uses its default, or is a `ParseError`.
+- `format` must return a `str`, otherwise `FormatError`. Exceptions other than `ValueError` propagate unchanged.
+- Converter fields left-align by default. `fmt`, `implied_decimals`, `signed`, `true_values` and `false_values` can't be combined with `converter` (`SchemaError`).
 
 **Unsupported annotation** (e.g. `list[int]`, an arbitrary class without a converter) → `SchemaError` at definition time.
 
@@ -295,7 +309,9 @@ If the record's `__post_init__` raises `ValueError` while parsing, it becomes a 
 The `errors=` option on `read`:
 - `"raise"` (default): raise the first error.
 - `"skip"`: drop bad lines. Errors are still recorded on `iterator.errors: list[ParseError]` for inspection afterwards.
-- `"collect"`: parse everything, then raise one `ErrorGroup` at the end if any line failed. Valid records are still available on `iterator.records`. Document the memory cost.
+- `"collect"`: like `"skip"`, and each good record is also kept on `iterator.records`. It stays **lazy**: good records are yielded as they're read, and one `ErrorGroup` is raised when the input is exhausted, if any line failed. If the caller stops iterating early, no `ErrorGroup` is raised; `iterator.errors` still holds what was found. Document the memory cost of `records`.
+- `errors` and `records` always exist, and stay empty when the mode doesn't use them.
+- Problems that make the rest of the input unreadable raise in **every** mode: a Delimited header that doesn't match, or a malformed header line. After a malformed CSV record, reading continues with the next line.
 
 ## 8. Schema validation (at class definition)
 
@@ -440,5 +456,14 @@ Checked 2026-12-06 with the Simple API (`/simple/<name>/`). The JSON API returns
 ## 13. Open questions (owner to decide; implement the stated default meanwhile)
 
 1. Should `Fixed(on_short=...)` default to `"pad"` or `"error"`? Many real files trim trailing spaces, so **default `"pad"`**.
-2. Should `const` mismatches in `MultiRecord` be redundant with the discriminator? **Default: still enforced.**
+2. ~~Should `const` mismatches in `MultiRecord` be redundant with the discriminator?~~ **Decided:** still enforced on read, and a `const` field at the discriminator must equal its type's code when the `MultiRecord` is created (§5.6).
 3. ~~Should record classes support `slots=True`?~~ **Decided: no, not in v1** (§5.1). Adding it later means giving `Record` a metaclass, which is backward compatible but stops records from mixing in classes with their own metaclass (such as `ABC`). Revisit only if users need records held in memory in bulk.
+
+### 13.1 v2 ideas
+
+Not in v1. Record them here as they come up.
+
+- **Shared `Field` options through a type alias:** let `type Cents = Annotated[Decimal, Field(implied_decimals=2, align="right", pad="0")]` combine with a field's own `Field(18, 27)`, the field's options winning. Today two `Field`s in one annotation are a `SchemaError`. Workaround now: a helper function that returns a `Field`, e.g. `def cents(start, end): return Field(start, end, implied_decimals=2, align="right", pad="0")`.
+- **ISO timestamps with `Z`:** accept `Z` as a UTC offset under the strict check, which needs a way to say which form to write back (e.g. a `Field` option).
+- **`MultiRecord` type-parameter default:** `class MultiRecord[T: Record = Record]`, once Python 3.13 is the minimum, so the annotation becomes optional (§5.6).
+- **`MultiRecord` structure:** validating record order (e.g. "trailer must follow details") and grouping records into nested batches.
