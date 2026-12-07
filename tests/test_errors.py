@@ -6,7 +6,7 @@ from decimal import Decimal
 
 import pytest
 
-from models import DETAIL, Detail, detail_line
+from models import DETAIL, Customer, Detail, detail_line
 from punchcard import FormatError, ParseError, PunchcardError, SchemaError
 
 
@@ -65,6 +65,23 @@ def test_str_without_any_location() -> None:
 def test_str_with_delimited_column_index() -> None:
     error = ParseError("bad", line_no=1, field="email", column_index=3)
     assert str(error) == "line 1, field 'email' (column 3): bad"
+
+
+def test_str_delimited_field_error() -> None:
+    lines = ["id|name|signup|E-Mail\n", "1|Ann|01/05/2026|\n", "2|Bob|2026-02-06|\n"]
+    with pytest.raises(ParseError) as caught:
+        list(Customer.read(lines))
+    assert str(caught.value) == (
+        "line 3, field 'signup' (column 3): could not parse '2026-02-06' as date: "
+        "expected format '%m/%d/%Y'"
+    )
+    assert (caught.value.column_index, caught.value.columns) == (3, None)
+
+
+def test_str_delimited_header_error() -> None:
+    with pytest.raises(ParseError) as caught:
+        list(Customer.read(["id|name\n"]))
+    assert str(caught.value) == "line 1: the header is missing column 'signup'"
 
 
 def test_str_format_error() -> None:

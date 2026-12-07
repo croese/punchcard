@@ -12,7 +12,7 @@ from decimal import Decimal
 from hypothesis import given
 from hypothesis import strategies as st
 
-from models import Account, Detail
+from models import Account, Customer, Detail, Ledger
 
 # Any character except line breaks, which cannot appear inside a line.
 _CHARS = st.characters(codec="utf-8", exclude_characters="\r\n")
@@ -124,3 +124,79 @@ def test_account_object_round_trip(obj: Account) -> None:
 def test_account_line_round_trip(line: str) -> None:
     assert len(line) == 40
     assert Account.format(Account.parse(line)) == line
+
+
+# -- Delimited: Ledger (plain CSV, minimal quoting) and Customer (pipe, header) ----------
+
+# Delimited text may hold separators, quotes and line breaks: quoting carries them. It
+# must not have surrounding whitespace, which strip=True removes on read.
+_ANY_CHARS = st.characters(codec="utf-8", exclude_characters="\x00")
+
+
+def cell_text(*, blank: bool = True) -> st.SearchStrategy[str]:
+    return st.text(_ANY_CHARS, min_size=0 if blank else 1, max_size=12).filter(
+        lambda s: s == s.strip()
+    )
+
+
+def quote(cell: str, sep: str) -> str:
+    """Minimal quoting, written out by hand: quote only cells that need it."""
+    if any(c in cell for c in (sep, '"', "\r", "\n")):
+        return '"' + cell.replace('"', '""') + '"'
+    return cell
+
+
+decimal_text = st.from_regex(r"(0|[1-9][0-9]{0,5})(\.[0-9]{1,3})?", fullmatch=True)
+cents_text = st.from_regex(r"0|[1-9][0-9]{0,7}", fullmatch=True)
+
+ledgers = st.builds(
+    Ledger,
+    ref=cell_text(),
+    qty=st.integers(0, 10**9),
+    amount=decimal_text.map(Decimal),
+    cents=st.integers(0, 10**8).map(lambda n: Decimal(n).scaleb(-2)),
+    posted=any_dates,
+    memo=st.none() | cell_text(blank=False),
+    batch=st.none() | st.integers(0, 999),
+)
+
+
+@st.composite
+def ledger_lines(draw: st.DrawFn) -> str:
+    cells = [
+        draw(cell_text()),
+        str(draw(st.integers(0, 10**9))),
+        draw(decimal_text),
+        draw(cents_text),
+        draw(any_dates).isoformat(),
+        draw(st.just("") | cell_text(blank=False)),
+        draw(st.just("") | st.integers(0, 999).map(str)),
+    ]
+    return ",".join(quote(cell, ",") for cell in cells)
+
+
+@given(ledgers)
+def test_ledger_object_round_trip(obj: Ledger) -> None:
+    assert Ledger.parse(Ledger.format(obj)) == obj
+
+
+@given(ledger_lines())
+def test_ledger_line_round_trip(line: str) -> None:
+    assert Ledger.format(Ledger.parse(line)) == line
+
+
+customers = st.builds(
+    Customer,
+    id=st.integers(0, 10**6),
+    name=cell_text(),
+    signup=four_digit_years,
+    email=st.none() | cell_text(blank=False),
+)
+
+
+@given(st.lists(customers, max_size=5), st.sampled_from(["\n", "\r\n"]))
+def test_customer_file_round_trip(objs: list[Customer], newline: str) -> None:
+    buffer = io.StringIO(newline="")
+    assert Customer.write(buffer, objs, newline=newline) == len(objs)
+    buffer.seek(0)
+    assert list(Customer.read(buffer)) == objs

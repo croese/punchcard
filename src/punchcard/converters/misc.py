@@ -16,6 +16,4 @@ class StrConverter(BuiltinConverter[str]):
 
     @override
     def format(self, value: str) -> str:
-        if "\n" in value or "\r" in value:
-            raise ValueError(f"{value!r} contains a line break")
         return value

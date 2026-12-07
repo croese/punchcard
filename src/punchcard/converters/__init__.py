@@ -18,17 +18,12 @@ from punchcard.fields import Field
 __all__ = ["BuiltinConverter", "is_supported", "resolve"]
 
 _SUPPORTED: tuple[type, ...] = (str, int, Decimal, date)
-_NUMERIC: tuple[type, ...] = (int, Decimal)
 _TEMPORAL: tuple[type, ...] = (date,)
 
 
 def is_supported(tp: object) -> bool:
     """Whether `tp` has a built-in converter. Matches exact types: `bool` is not `int`."""
     return any(tp is t for t in _SUPPORTED)
-
-
-def is_numeric(tp: object) -> bool:
-    return any(tp is t for t in _NUMERIC)
 
 
 def is_temporal(tp: object) -> bool:
