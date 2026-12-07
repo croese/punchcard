@@ -244,7 +244,7 @@ Built-in converters, selected from the field's annotated type (after unwrapping 
 | `enum.Enum` subclass | by **value** | `.value` | `signed` for int values |
 | `Literal[...]` | must be one of the literals | as-is | `signed` for int values |
 
-**Enum and `Literal` values** must be all `str` or all `int`; `bool` values, mixed kinds and empty enums are a `SchemaError`. `str` values match exactly, case included. `int` values follow the int rules (leading zeros allowed, signs per `signed=`), and count as numbers: they right-align and may be zero-padded.
+**Enum and `Literal` values** must be all `str` or all `int`; `bool` values, mixed kinds and empty enums are a `SchemaError`. `str` values match exactly, case included. `int` values follow the int rules (leading zeros allowed, signs per `signed=`), and count as numbers: they right-align and may be zero-padded. An int choice with a **negative value and no `signed=`** is a `SchemaError` when the class is defined: an unsigned field can't write that member, and the message suggests `signed="minus"`. Like an unsigned `int`, an unsigned int choice rejects a `-` on read.
 
 **`float` values:** an `int` is accepted (type checkers allow an `int` where a `float` is expected) and written as a float. An `int` with no exact float value (such as `2**53 + 1`), or too large to convert at all (`10**400`), is a `FormatError`, never rounded and never an `OverflowError`.
 
