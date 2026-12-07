@@ -310,15 +310,24 @@ def test_delimited_header_name_must_be_writable(char: str) -> None:
             a: Annotated[str, Field(column=column)]
 
 
+@pytest.mark.parametrize("char", ["|", '"', "\n", "\r"])
+def test_delimited_unwritable_name_is_allowed_without_a_header(char: str) -> None:
+    # The same class as above with header=False: the names are never written (§5.3).
+    class Fine(Record, layout=Delimited(sep="|", quoting="none", header=False)):
+        a: Annotated[str, Field(column=f"a{char}b")]
+
+    out = io.StringIO()
+    assert Fine.write(out, [Fine("x")]) == 1
+    assert out.getvalue() == "x\n"
+    assert list(Fine.read(["x\n"])) == [Fine("x")]
+
+
 def test_delimited_header_name_writable_with_escapechar_or_quoting() -> None:
     class Escaped(Record, layout=Delimited(quoting="none", escapechar="\\", header=True)):
         a: Annotated[str, Field(column="a,b")]
 
     class Quoted(Record, layout=Delimited(header=True)):
         a: Annotated[str, Field(column="a,b")]
-
-    class NoHeader(Record, layout=Delimited(quoting="none")):
-        a: Annotated[str, Field(column="a,b")]  # never written
 
     out = io.StringIO()
     Escaped.write(out, [])
