@@ -1,5 +1,14 @@
 <p align="center"><img src="https://raw.githubusercontent.com/croese/punchcard/main/logo/punchcard-logo.svg" alt="punchcard" width="480"></p>
 
+<p align="center">
+  <a href="https://github.com/croese/punchcard/actions/workflows/ci.yml"><img src="https://github.com/croese/punchcard/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://pypi.org/project/pypunchcard/"><img src="https://img.shields.io/pypi/v/pypunchcard" alt="PyPI version"></a>
+  <a href="https://pypi.org/project/pypunchcard/"><img src="https://img.shields.io/pypi/pyversions/pypunchcard" alt="Python versions"></a>
+  <a href="https://github.com/croese/punchcard/blob/main/LICENSE"><img src="https://img.shields.io/pypi/l/pypunchcard" alt="License: MIT"></a>
+  <a href="https://mypy-lang.org/"><img src="https://img.shields.io/badge/mypy-strict-blue" alt="Checked with mypy --strict"></a>
+  <a href="https://github.com/astral-sh/ruff"><img src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json" alt="Ruff"></a>
+</p>
+
 # punchcard
 
 Read and write **fixed-width** and **delimited** (CSV, TSV, pipe, ...) files as typed
