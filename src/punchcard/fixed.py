@@ -128,10 +128,11 @@ class FixedSchema[T](Schema[T]):
         self.check_instance(obj, line_no)
         chars = list(self.layout.fill * self.length)
         for f in self.fields:
-            chars[f.start - 1 : f.end] = self._format_field(f, getattr(obj, f.name), line_no)
+            chars[f.start - 1 : f.end] = self.format_field(f, getattr(obj, f.name), line_no)
         return "".join(chars)
 
-    def _format_field(self, f: FixedField, value: Any, line_no: int | None) -> str:
+    def format_field(self, f: FixedField, value: Any, line_no: int | None = None) -> str:
+        """The field's text as `format` writes it, padded to its width."""
         try:
             text = f.to_text(value)
         except FieldProblem as problem:

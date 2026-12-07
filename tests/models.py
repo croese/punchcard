@@ -106,7 +106,7 @@ class Gauge(Record, layout=Fixed()):
     flag: Annotated[bool, Field(53, 53)]
     maybe_flag: Annotated[bool | None, Field(54, 54)]
     color: Annotated[Color, Field(55, 55)]
-    level: Annotated[Level, Field(56, 58, pad="0")]
+    level: Annotated[Level, Field(56, 58, pad="0", signed="minus")]
     code: Annotated[Literal["A", "BB"], Field(59, 60)]
     when: Annotated[datetime, Field(61, 74, fmt="%Y%m%d%H%M%S")]
     at: Annotated[time | None, Field(75, 89)]
@@ -131,6 +131,7 @@ class Gadget(Record, layout=Delimited()):
     num: Literal[7, 42]
     when: datetime
     at: time | None
+    delta: Annotated[Decimal, Field(signed="minus")]
 
 
 # -- a NACHA-style ACH file (tests/fixtures/ach.txt) ---------------------------------------

@@ -8,6 +8,9 @@ checked first.
 Signs (``signed=``):
 
 - ``None``: unsigned. A sign on read is an error, and so is a negative value on write.
+- ``"minus"``: a leading ``-`` for negative values only, no sign for positive ones (the
+  usual style in CSV files). Read accepts a leading ``-`` or plain digits and rejects
+  ``+``, so every line reads and writes back the same.
 - ``"leading"`` / ``"trailing"``: a ``+`` or ``-`` before / after the digits. Write
   always emits one; read also accepts plain digits, as positive.
 - ``"overpunch"``: the last digit carries the sign (zoned decimal: ``{`` and ``A``-``I``
@@ -26,9 +29,9 @@ from typing import Final, Literal, override
 
 from punchcard.converters.base import BuiltinConverter
 
-type Signed = Literal["leading", "trailing", "overpunch"]
+type Signed = Literal["minus", "leading", "trailing", "overpunch"]
 
-SIGNED: Final[tuple[Signed, ...]] = ("leading", "trailing", "overpunch")
+SIGNED: Final[tuple[Signed, ...]] = ("minus", "leading", "trailing", "overpunch")
 
 _DIGITS = re.compile(r"[0-9]+")
 _DECIMAL = re.compile(r"[0-9]+(?:\.[0-9]+)?")
@@ -44,7 +47,18 @@ OVERPUNCH_NEGATIVE: Final = "}JKLMNOPQR"
 
 
 def split_sign(text: str, signed: Signed | None) -> tuple[bool, str]:
-    """Return ``(negative, text without its sign)``. The rest is checked by the caller."""
+    """Return ``(negative, text without its sign)``. The rest is checked by the caller.
+
+    Raises `ValueError` with a hint for a sign the style doesn't allow at the start.
+    """
+    if signed is None and text[:1] in ("+", "-"):
+        hint = "minus" if text[0] == "-" else "leading"
+        raise ValueError(f'a sign in an unsigned field (set signed="{hint}" to allow it)')
+    if signed == "minus":
+        if text[:1] == "+":
+            raise ValueError('a "+" sign, but signed="minus" writes positive numbers unsigned')
+        if text[:1] == "-":
+            return True, text[1:]
     if signed == "leading" and text[:1] in ("+", "-"):
         return text[0] == "-", text[1:]
     if signed == "trailing" and text[-1:] in ("+", "-"):
@@ -63,6 +77,8 @@ def apply_sign(negative: bool, digits: str, signed: Signed | None) -> str:
     match signed:
         case None:
             return digits
+        case "minus":
+            return "-" + digits if negative else digits
         case "leading":
             return ("-" if negative else "+") + digits
         case "trailing":
@@ -89,7 +105,9 @@ class _Number[N: (int, Decimal, float)](BuiltinConverter[N]):
         digits = self._format_digits(value)  # first: rejects non-finite values
         negative = self._is_negative(value)
         if negative and self.signed is None and value != 0:
-            raise ValueError(f"negative value {value} in an unsigned field")
+            raise ValueError(
+                f'negative value {value} in an unsigned field (set signed="minus" to allow it)'
+            )
         return apply_sign(negative, digits, self.signed)
 
     def _parse_digits(self, digits: str) -> N:
@@ -198,7 +216,11 @@ class FloatConverter(_Number[float]):
     @override
     def format(self, value: float) -> str:
         if not isinstance(value, float):  # an int, which type checkers allow for float
-            as_float = float(value)
+            try:
+                as_float = float(value)
+            except OverflowError:
+                # Not the value itself: an int this large may be too long to print.
+                raise ValueError("int too large for a float (no rounding)") from None
             if as_float != value:
                 raise ValueError(f"{value} has no exact float value (no rounding)")
             value = as_float

@@ -141,7 +141,9 @@ def test_format_error_attributes() -> None:
     assert error.field == "amount"
     assert error.columns == (18, 27)
     assert error.record_type is Detail
-    assert error.reason == "negative value -1 in an unsigned field"
+    assert error.reason == (
+        'negative value -1 in an unsigned field (set signed="minus" to allow it)'
+    )
     assert isinstance(error.__cause__, ValueError)
 
 
@@ -217,6 +219,26 @@ def test_collect_raises_one_group_at_the_end() -> None:
     assert [e.line_no for e in group.exceptions] == [2, 4]
     with pytest.raises(StopIteration):  # raised once; then the reader is done
         next(reader)
+
+
+def test_collect_stopped_early_raises_nothing() -> None:
+    # §7: no ErrorGroup unless the input is exhausted; what was found stays readable.
+    with Detail.read(lines_with_errors(), errors="collect") as reader:
+        for _record in reader:
+            if reader.errors:
+                break
+    assert reader.records == [DETAIL, DETAIL]
+    assert [e.line_no for e in reader.errors] == [2, 4]
+    with pytest.raises(StopIteration):  # closed by the with block: nothing is raised
+        next(reader)
+
+
+@pytest.mark.parametrize("mode", ["raise", "skip", "collect"])
+def test_errors_and_records_always_exist(mode: OnError) -> None:
+    reader = Detail.read([DETAIL_LINE], errors=mode)
+    assert reader.errors == [] and reader.records == []
+    assert list(reader) == [DETAIL]
+    assert reader.records == ([DETAIL] if mode == "collect" else [])
 
 
 def test_collect_without_errors_just_ends() -> None:

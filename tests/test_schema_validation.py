@@ -600,17 +600,21 @@ def test_schema_of_a_non_record(cls: type) -> None:
 @pytest.mark.parametrize("tp", [int, Decimal, float])
 def test_signed_must_be_a_known_style(tp: type) -> None:
     bad: Any = "both"
-    with check("Bad.x: signed must be 'leading', 'trailing' or 'overpunch', got 'both'"):
+    with check("Bad.x: signed must be 'minus', 'leading', 'trailing' or 'overpunch', got 'both'"):
 
         class Bad(Record, layout=Delimited()):
             x: Annotated[tp, Field(signed=bad)]  # type: ignore[valid-type]
 
 
 @pytest.mark.parametrize(
-    ("tp", "name"), [(str, "str"), (bool, "bool"), (date, "date"), (Literal[1, 2], "Literal[1, 2]")]
+    ("tp", "name"),
+    [(str, "str"), (bool, "bool"), (date, "date"), (Literal["a", "b"], "Literal['a', 'b']")],
 )
 def test_signed_only_on_numbers(tp: Any, name: str) -> None:
-    with check(f"Bad.x: signed only applies to int, Decimal and float fields, not {name}"):
+    with check(
+        "Bad.x: signed only applies to int, Decimal and float fields, and an Enum or "
+        f"Literal of int values, not {name}"
+    ):
 
         class Bad(Record, layout=Delimited()):
             x: Annotated[tp, Field(signed="leading")]
@@ -684,6 +688,36 @@ def test_choice_values(tp: Any, message: str) -> None:
 
         class Bad(Record, layout=Delimited()):
             x: tp
+
+
+class Delta(enum.IntEnum):
+    DOWN = -1
+    UP = 1
+
+
+@pytest.mark.parametrize(("tp", "name"), [(Delta, "Delta"), (Literal[0, -2], "Literal[0, -2]")])
+def test_negative_choices_need_signed(tp: Any, name: str) -> None:
+    with check(
+        f"Bad.x: {name} has the negative value {-1 if tp is Delta else -2}, which an "
+        'unsigned field can\'t hold; set signed="minus" (or another signed style)'
+    ):
+
+        class Bad(Record, layout=Delimited()):
+            x: tp
+
+    class Good(Record, layout=Delimited()):
+        x: Annotated[tp, Field(signed="minus")]
+
+    assert schema_of(Good)
+
+
+@pytest.mark.parametrize("tp", [Delta, Literal[1, 2]])
+@pytest.mark.parametrize("style", ["minus", "leading", "trailing", "overpunch"])
+def test_int_choices_take_any_signed_style(tp: Any, style: Any) -> None:
+    class Good(Record, layout=Delimited()):
+        x: Annotated[tp, Field(signed=style)]
+
+    assert schema_of(Good)
 
 
 class Noop:

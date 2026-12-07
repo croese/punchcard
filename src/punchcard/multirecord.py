@@ -22,7 +22,7 @@ from punchcard.io import (
 )
 from punchcard.layouts import Delimited, Fixed
 from punchcard.record import Record, schema_of
-from punchcard.schema import Schema, is_int
+from punchcard.schema import FieldProblem, Schema, is_int
 
 type OnUnknown = Literal["error", "skip", "raw"]
 
@@ -92,6 +92,7 @@ class MultiRecord[T: Record]:
             self._span = self._check_fixed()
         else:
             self._column = self._check_delimited()
+        self._check_constants()
 
     # -- checks ----------------------------------------------------------------------
 
@@ -189,6 +190,46 @@ class MultiRecord[T: Record]:
                     f"{s.record_type.__name__} has only {len(s.fields)} columns"
                 )
         return column
+
+    def _check_constants(self) -> None:
+        """A const field exactly at the discriminator must write its type's own code.
+
+        Otherwise this `MultiRecord` writes lines it reads back as another type, or
+        can't read back at all.
+        """
+        for code, schema in self._schemas.items():
+            found = self._constant_code(schema)
+            if found is None:
+                continue
+            name, where, written = found
+            if written != code:
+                raise SchemaError(
+                    f"MultiRecord type {code!r} is {schema.record_type.__name__}, but its "
+                    f"constant field {name!r} at the discriminator ({where}) writes "
+                    f"{written!r}; the code and the constant must agree"
+                )
+
+    def _constant_code(self, schema: Schema[T]) -> tuple[str, str, str] | None:
+        """``(field name, where, stripped text)`` of a const field at the discriminator."""
+        try:
+            if isinstance(schema, FixedSchema):
+                start, end = self._span
+                for f in schema.fields:
+                    if f.options.const and (f.start, f.end) == (start, end):
+                        written = schema.format_field(f, f.default())
+                        return f.name, f"cols {start}-{end}", written.strip()
+            else:
+                assert isinstance(schema, DelimitedSchema)
+                for col in schema.fields:
+                    if col.options.const and col.position == self._column - 1:
+                        text = col.to_text(col.default()) or ""
+                        return col.name, f"column {self._column}", text.strip()
+        except (FormatError, FieldProblem) as error:
+            raise SchemaError(
+                f"MultiRecord can't write the constant at the discriminator of "
+                f"{schema.record_type.__name__}: {error}"
+            ) from error
+        return None
 
     # -- reading ---------------------------------------------------------------------
 

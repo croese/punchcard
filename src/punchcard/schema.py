@@ -185,7 +185,7 @@ def type_name(tp: object) -> str:
         return " | ".join(type_name(arg) for arg in get_args(tp))
     if get_origin(tp) is Literal:
         return f"Literal[{', '.join(repr(arg) for arg in get_args(tp))}]"
-    return tp.__name__ if type(tp) is type else repr(tp)
+    return tp.__name__ if isinstance(tp, type) else repr(tp)
 
 
 def is_int(value: object) -> TypeGuard[int]:
@@ -321,10 +321,19 @@ def _check_builtin(fail: Callable[[str], SchemaError], tp: Any, options: Field) 
     if options.signed is not None:
         if options.signed not in converters.SIGNED:
             raise fail(
-                f"signed must be 'leading', 'trailing' or 'overpunch', got {options.signed!r}"
+                "signed must be 'minus', 'leading', 'trailing' or 'overpunch', got "
+                f"{options.signed!r}"
             )
-        if not converters.is_numeric_type(tp):
-            raise fail(f"signed only applies to int, Decimal and float fields, not {type_name(tp)}")
+        if not converters.takes_signed(tp):
+            raise fail(
+                "signed only applies to int, Decimal and float fields, and an Enum or "
+                f"Literal of int values, not {type_name(tp)}"
+            )
+    elif negative := [v for v in converters.choice_values(tp) or () if is_int(v) and v < 0]:
+        raise fail(
+            f"{type_name(tp)} has the negative value {negative[0]}, which an unsigned field "
+            'can\'t hold; set signed="minus" (or another signed style)'
+        )
     if tp is bool:
         _check_bool_values(fail, options)
     elif (

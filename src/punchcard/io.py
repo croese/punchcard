@@ -89,8 +89,8 @@ class RecordReader[T](Iterator[T]):
     - ``"skip"``: the line is dropped and its error appended to `errors`.
     - ``"collect"``: like ``"skip"``, and each good record is also appended to
       `records`. When the input is exhausted, an `ErrorGroup` of every error is raised
-      if there was any. `records` keeps every record in memory, so use ``"skip"`` for
-      files too large for that.
+      if there was any; stopping early (``break``, `close`) raises nothing. `records`
+      keeps every record in memory, so use ``"skip"`` for files too large for that.
 
     Problems that make the rest of the input unreadable, such as a Delimited header
     that doesn't match, are raised whatever the mode.
@@ -137,7 +137,10 @@ class RecordReader[T](Iterator[T]):
         """Stop reading. Closes the file if ``read`` opened it from a path.
 
         A file or iterable you passed in is left as it is: closing does nothing to it.
+        With ``errors="collect"``, a reader closed early raises no `ErrorGroup`; its
+        `errors` still holds what was found.
         """
+        self._finished = True
         self._items.close()
 
     def __enter__(self) -> Self:

@@ -1,13 +1,11 @@
 """Text-like converters: str, bool, enums and ``Literal``."""
 
 import enum
-import re
 from collections.abc import Iterable
 from typing import Any, override
 
 from punchcard.converters.base import BuiltinConverter
-
-_INT = re.compile(r"-?[0-9]+")
+from punchcard.converters.numeric import IntConverter, Signed
 
 
 class StrConverter(BuiltinConverter[str]):
@@ -54,29 +52,31 @@ class _Choice(BuiltinConverter[Any]):
     """A value from a fixed set, written as its str or int text.
 
     Choices are all str (matched exactly, case-sensitive) or all int. Int text follows
-    the int rules: ASCII digits, a leading ``-`` for a negative value, leading zeros
-    allowed on read (``"01"`` is 1). Int choices are numeric, so they right-align and
-    may be zero-padded.
+    the int rules, `signed` included: ASCII digits, leading zeros allowed on read
+    (``"01"`` is 1). Int choices are numeric, so they right-align and may be zero-padded.
     """
 
-    def __init__(self, values: Iterable[str | int]) -> None:
+    def __init__(self, values: Iterable[str | int], signed: Signed | None = None) -> None:
         self.values = tuple(values)
         self.numeric = isinstance(self.values[0], int)
+        self._int = IntConverter(signed) if self.numeric else None
 
     @override
     def parse(self, text: str) -> Any:
         key: str | int = text
-        if self.numeric:
-            if not _INT.fullmatch(text):
-                raise ValueError(self._expected)
-            key = int(text)
+        if self._int is not None:
+            try:
+                key = self._int.parse(text)
+            except ValueError:
+                raise ValueError(self._expected) from None
         if key not in self.values:
             raise ValueError(self._expected)
         return self._from_value(key)
 
     @override
     def format(self, value: Any) -> str:
-        return str(self._to_value(value))
+        key = self._to_value(value)
+        return str(key) if self._int is None else self._int.format(key)  # type: ignore[arg-type]
 
     @property
     def _expected(self) -> str:
@@ -92,8 +92,8 @@ class _Choice(BuiltinConverter[Any]):
 class EnumConverter(_Choice):
     """An `enum.Enum` member, read and written by its value."""
 
-    def __init__(self, enum_type: type[enum.Enum]) -> None:
-        super().__init__(member.value for member in enum_type)
+    def __init__(self, enum_type: type[enum.Enum], signed: Signed | None = None) -> None:
+        super().__init__((member.value for member in enum_type), signed)
         self.enum_type = enum_type
         self.type_name = enum_type.__name__
         self.value_type = enum_type
@@ -110,8 +110,8 @@ class EnumConverter(_Choice):
 class LiteralConverter(_Choice):
     """One of a ``Literal[...]``'s values, written as-is."""
 
-    def __init__(self, values: tuple[str | int, ...]) -> None:
-        super().__init__(values)
+    def __init__(self, values: tuple[str | int, ...], signed: Signed | None = None) -> None:
+        super().__init__(values, signed)
         self.type_name = f"Literal[{', '.join(repr(v) for v in values)}]"
         self.value_type = int if self.numeric else str
 

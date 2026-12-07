@@ -114,7 +114,7 @@ class TestInt:
     def test_blank_field_with_default_uses_default(self) -> None:
         assert Ints.parse("   10002        ").left == 7
 
-    @pytest.mark.parametrize("text", ["-  1", "  +1", " 1 2", "1_00", "  ١٢", " 0x1", " 1.0"])
+    @pytest.mark.parametrize("text", [" 1 2", "1_00", "  ١٢", " 0x1", " 1.0"])
     def test_rejects_non_digits(self, text: str) -> None:
         with pytest.raises(ParseError, match=rf"could not parse {re.escape(repr(text))} as int$"):
             Ints.parse(text + "0000")
@@ -181,7 +181,7 @@ class TestDecimal:
         with pytest.raises(FormatError, match=r"negative value -0\.01 in an unsigned field"):
             Money.format(Money(Decimal(0), Decimal("-0.01")))
 
-    @pytest.mark.parametrize("text", ["    1e5", "      1.", "     .5", "   -1.5", "NaN"])
+    @pytest.mark.parametrize("text", ["    1e5", "      1.", "     .5", "  1.5-", "NaN"])
     def test_rejects_non_decimal_text(self, text: str) -> None:
         with pytest.raises(ParseError, match=r"as Decimal$"):
             Money.parse(text.rjust(8) + "00000000")
@@ -424,9 +424,25 @@ class TestSigned:
         with pytest.raises(ParseError, match=f"could not parse {re.escape(repr(text))}"):
             Signed.parse(line)
 
-    def test_unsigned_fields_reject_a_sign_on_read(self) -> None:
-        with pytest.raises(ParseError, match=r"could not parse '  -5' as int"):
-            Ints.parse("  -5" + "0000")
+    @pytest.mark.parametrize(
+        ("text", "hint"), [("  -5", "minus"), ("-  5", "minus"), ("  +5", "leading")]
+    )
+    def test_unsigned_fields_reject_a_sign_on_read(self, text: str, hint: str) -> None:
+        message = (
+            f"could not parse {text!r} as int: a sign in an unsigned field "
+            f'(set signed="{hint}" to allow it)'
+        )
+        with pytest.raises(ParseError, match=f"{re.escape(message)}$"):
+            Ints.parse(text + "0000")
+
+    def test_unsigned_error_on_write_suggests_minus(self) -> None:
+        with pytest.raises(
+            FormatError,
+            match=re.escape(
+                'negative value -1 in an unsigned field (set signed="minus" to allow it)'
+            ),
+        ):
+            Ints.format(Ints(-1, 0))
 
     def test_the_sign_counts_toward_the_width(self) -> None:
         with pytest.raises(
@@ -448,6 +464,85 @@ class TestSigned:
         rec = Signed.parse("    -0" + SIGNED_LINE[6:])
         assert rec.lead == 0
         assert Signed.format(rec).startswith("    +0")
+
+
+class Minus(Record, layout=Fixed()):
+    n: Annotated[int, Field(1, 6, signed="minus")]
+    zeroed: Annotated[int, Field(7, 14, signed="minus", pad="0")]
+    cents: Annotated[Decimal, Field(15, 22, signed="minus", implied_decimals=2, pad="0")]
+    ratio: Annotated[float | None, Field(23, 30, signed="minus")] = None
+
+
+class TestMinus:
+    """signed="minus": "-" for negatives only, the usual CSV style (§6)."""
+
+    @pytest.mark.parametrize(
+        ("rec", "line"),
+        [
+            (Minus(-42, -1234, Decimal("-12.34"), -0.5), "   -42-0001234-0001234    -0.5"),
+            (Minus(42, 1234, Decimal("12.34"), 0.5), "    420000123400001234     0.5"),
+            (Minus(0, 0, Decimal("0.00")), "     00000000000000000        "),
+        ],
+    )
+    def test_round_trip(self, rec: Minus, line: str) -> None:
+        assert Minus.format(rec) == line
+        assert Minus.parse(line) == rec
+
+    @pytest.mark.parametrize(
+        "text", ["    +5", "+00005", "-+0005", "  --5 ", "    5-", "  - 5 ", "     -"]
+    )
+    def test_rejects_a_plus_and_misplaced_signs(self, text: str) -> None:
+        line = text + Minus.format(Minus(1, 1, Decimal(1)))[6:]
+        with pytest.raises(ParseError, match=f"could not parse {re.escape(repr(text))} as int"):
+            Minus.parse(line)
+
+    def test_plus_error_says_why(self) -> None:
+        with pytest.raises(
+            ParseError,
+            match=re.escape(
+                'could not parse \'    +5\' as int: a "+" sign, but signed="minus" writes '
+                "positive numbers unsigned"
+            ),
+        ):
+            Minus.parse("    +5" + "0" * 16)
+
+    def test_negative_zero_decimal_keeps_its_sign(self) -> None:
+        rec = Minus(0, 0, Decimal("-0.00"), -0.0)
+        line = Minus.format(rec)
+        assert line[14:] == "-0000000    -0.0"
+        back = Minus.parse(line)
+        assert back.cents.is_signed()
+        assert back.ratio is not None and math.copysign(1, back.ratio) < 0
+
+    def test_int_has_no_negative_zero(self) -> None:
+        rec = Minus.parse("    -0" + "0" * 16)
+        assert rec.n == 0
+        assert Minus.format(rec).startswith("     0")
+
+    def test_delimited(self) -> None:
+        class Row(Record, layout=Delimited()):
+            n: Annotated[int, Field(signed="minus")]
+            x: Annotated[Decimal, Field(signed="minus")]
+
+        assert Row.format(Row(-5, Decimal("2.50"))) == "-5,2.50"
+        assert Row.parse("-5,2.50") == Row(-5, Decimal("2.50"))
+        with pytest.raises(ParseError, match=r"could not parse '\+5' as int"):
+            Row.parse("+5,1")
+
+    def test_int_choices(self) -> None:
+        class Delta(enum.IntEnum):
+            DOWN = -1
+            UP = 1
+
+        class Moves(Record, layout=Fixed()):
+            d: Annotated[Delta, Field(1, 3, signed="minus", pad="0")]
+            lit: Annotated[Literal[-7, 7], Field(4, 6, signed="minus")]
+
+        assert Moves.format(Moves(Delta.DOWN, -7)) == "-01 -7"
+        assert Moves.format(Moves(Delta.UP, 7)) == "001  7"
+        assert Moves.parse("-01 -7") == Moves(Delta.DOWN, -7)
+        with pytest.raises(ParseError, match=r"could not parse '\+01' as Delta"):
+            Moves.parse("+01  7")
 
 
 class TestOverpunch:
@@ -559,6 +654,18 @@ class TestFloat:
         with pytest.raises(FormatError, match=r"9007199254740993 has no exact float value"):
             Floats.format(Floats(2**53 + 1, 0.0))
 
+    @pytest.mark.parametrize(
+        "value", [10**400, -(10**400), 10**5000], ids=["1e400", "-1e400", "1e5000"]
+    )  # 10**5000 has too many digits to print
+    def test_an_int_too_large_for_a_float_is_a_format_error(self, value: int) -> None:
+        # Regression: float(10**400) raises OverflowError, which escaped unwrapped.
+        with pytest.raises(
+            FormatError,
+            match=r"^field 'x' \(cols 1-12\): int too large for a float \(no rounding\)$",
+        ) as caught:
+            Floats.format(Floats(value, 0.0))
+        assert caught.value.__cause__ is not None
+
 
 # -- bool --------------------------------------------------------------------------------
 
@@ -644,7 +751,7 @@ class Plain(enum.Enum):  # not a str/int subclass; values decide
 
 class Choices(Record, layout=Fixed()):
     color: Annotated[Color, Field(1, 1)]
-    level: Annotated[Level, Field(2, 4, pad="0")]
+    level: Annotated[Level, Field(2, 4, pad="0", signed="minus")]
     plain: Annotated[Plain, Field(5, 7)]
     code: Annotated[Literal["A", "BB"], Field(8, 9)]
     num: Annotated[Literal[7, 42], Field(10, 12)]

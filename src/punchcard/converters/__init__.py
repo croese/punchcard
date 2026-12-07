@@ -30,10 +30,11 @@ __all__ = [
     "Converter",
     "Signed",
     "choice_problem",
-    "is_numeric_type",
+    "choice_values",
     "is_supported",
     "is_temporal",
     "resolve",
+    "takes_signed",
 ]
 
 _PLAIN: tuple[type, ...] = (str, int, Decimal, float, bool, date, datetime, time)
@@ -52,23 +53,34 @@ def is_temporal(tp: object) -> bool:
     return any(tp is t for t in _TEMPORAL)
 
 
-def is_numeric_type(tp: object) -> bool:
-    """Types that take ``signed=``."""
-    return any(tp is t for t in _NUMERIC)
+def choice_values(tp: object) -> tuple[Any, ...] | None:
+    """The values of an Enum or Literal type, or ``None`` for any other type."""
+    if _is_enum(tp):
+        return tuple(member.value for member in tp)
+    if _is_literal(tp):
+        return get_args(tp)
+    return None
+
+
+def takes_signed(tp: object) -> bool:
+    """Types that take ``signed=``: numbers, and an Enum or Literal of int values."""
+    if any(tp is t for t in _NUMERIC):
+        return True
+    values = choice_values(tp)
+    return values is not None and choice_problem(tp) is None and isinstance(values[0], int)
 
 
 def choice_problem(tp: object) -> str | None:
     """Why an Enum or Literal can't be converted, or ``None`` if it can."""
+    values = choice_values(tp)
+    if values is None:
+        return None
     if _is_enum(tp):
-        values: tuple[Any, ...] = tuple(member.value for member in tp)
         what = f"{tp.__name__} values"
         if not values:
             return f"enum {tp.__name__} has no members"
-    elif _is_literal(tp):
-        values = get_args(tp)
-        what = "Literal values"
     else:
-        return None
+        what = "Literal values"
     if all(isinstance(v, str) for v in values):
         return None
     if all(isinstance(v, int) and not isinstance(v, bool) for v in values):
@@ -97,9 +109,9 @@ def resolve(tp: Any, options: "Field") -> BuiltinConverter[Any]:
     if tp is time:
         return TimeConverter(options.fmt)
     if _is_enum(tp):
-        return EnumConverter(tp)
+        return EnumConverter(tp, options.signed)
     if _is_literal(tp):
-        return LiteralConverter(get_args(tp))
+        return LiteralConverter(get_args(tp), options.signed)
     raise AssertionError(f"no converter for {tp!r}")  # pragma: no cover
 
 

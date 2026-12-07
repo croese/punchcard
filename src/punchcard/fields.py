@@ -53,12 +53,14 @@ class Field:
     implied_decimals: int = 0
     """Decimal only: ``"0001234"`` with 2 reads as ``Decimal("12.34")``."""
     signed: Signed | None = None
-    """int, Decimal and float only. Unsigned when omitted: negative values are an error.
+    """int, Decimal and float, and an Enum or Literal of int values. Unsigned when
+    omitted: a sign on read and a negative value on write are errors.
 
+    ``"minus"``: a ``-`` before negative numbers only; a ``+`` on read is an error.
     ``"leading"`` / ``"trailing"``: a ``+`` or ``-`` before / after the digits, part of
     the field width. ``"overpunch"``: the last digit carries the sign (zoned decimal:
-    ``{``, ``A``-``I`` positive; ``}``, ``J``-``R`` negative). Writing always emits the
-    sign; reading also accepts plain digits, as positive.
+    ``{``, ``A``-``I`` positive; ``}``, ``J``-``R`` negative). Except for ``"minus"``,
+    writing always emits the sign and reading also accepts plain digits, as positive.
     """
     true_values: tuple[str, ...] = ("Y", "1", "T", "TRUE")
     """bool only: text that reads as True, in any case. The first is written."""

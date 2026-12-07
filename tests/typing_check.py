@@ -130,5 +130,6 @@ def converters_and_new_options_are_typed() -> None:
     converter: Converter[str] = Upper()
     Field(converter=converter)
     Field(signed="overpunch")
+    Field(signed="minus")
     Field(signed="both")  # type: ignore[arg-type]
     Field(true_values=("J",), false_values=("N",))

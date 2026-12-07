@@ -307,6 +307,7 @@ gadgets = st.builds(
     num=st.sampled_from([7, 42]),
     when=st.datetimes(timezones=st.none() | offsets),
     at=st.none() | st.times(timezones=st.none() | offsets),
+    delta=st.decimals(allow_nan=False, allow_infinity=False, places=None),
 )
 
 
@@ -325,6 +326,7 @@ def gadget_lines(draw: st.DrawFn) -> str:
         draw(st.sampled_from(["7", "42"])),
         draw(st.datetimes(timezones=st.none() | offsets)).isoformat(),
         "" if at is None else at.isoformat(),
+        draw(st.sampled_from(["", "-"])) + draw(decimal_text),
     ]
     return ",".join(quote(cell, ",") for cell in cells)
 
@@ -334,6 +336,7 @@ def test_gadget_object_round_trip(obj: Gadget) -> None:
     back = Gadget.parse(Gadget.format(obj))
     assert back == obj
     assert math.copysign(1, back.ratio) == math.copysign(1, obj.ratio)  # -0.0 keeps its sign
+    assert back.delta.is_signed() == obj.delta.is_signed()  # so does Decimal("-0")
 
 
 @given(gadget_lines())

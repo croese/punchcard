@@ -549,7 +549,8 @@ assert Account.parse(account_line) == account
   `int`.
 - **A `Literal`** must be one of its values, also all `str` or all `int`. Enums and
   `Literal`s with `int` values behave like numbers: right-aligned in fixed-width files,
-  and they can be zero-padded.
+  they can be zero-padded, and they take `signed=` ([section 11](#11-signed-numbers)).
+  One with a negative value needs it.
 - **`datetime` and `time`** use ISO 8601 by default (`2026-12-06T09:30:00`, `17:00:00`),
   or `fmt`. Like dates, they must match exactly. Without `fmt`,
   `"2026-12-06 09:30:00"` (a space instead of `T`) is rejected rather than guessed.
@@ -568,10 +569,27 @@ else:
 
 ## 11. Signed numbers
 
-Numbers are unsigned unless you say otherwise. A `-` on read is a `ParseError`, and
-a negative value on write is a `FormatError`. `signed=` adds a sign to an `int`,
-`Decimal` or `float` field:
+Numbers are unsigned unless you say otherwise. A sign on read is a `ParseError`, and
+a negative value on write is a `FormatError`:
 
+```python
+from dataclasses import replace
+
+try:
+    Payment.format(replace(payment, amount=Decimal("-1.00")))
+except FormatError as error:
+    assert error.reason == (
+        'negative value -1.00 in an unsigned field (set signed="minus" to allow it)'
+    )
+else:
+    raise AssertionError("expected a FormatError")
+```
+
+`signed=` adds a sign to an `int`, `Decimal` or `float` field:
+
+- `"minus"`: a `-` before negative numbers only, the usual style in CSV files.
+  Positive numbers have no sign, and a `+` on read is a `ParseError`, so every line
+  writes back exactly as it was read.
 - `"leading"` and `"trailing"`: a `+` or `-` before or after the digits. It counts
   toward the field width.
 - `"overpunch"`: the last digit carries the sign, as in mainframe zoned decimals.
@@ -596,6 +614,26 @@ sign and the digits (`-00042`). Reading also accepts plain digits as positive:
 assert Adjustment.parse("000042   1500012345{") == Adjustment(
     delta=42, fee=Decimal("1.50"), balance=Decimal("1234.50")
 )
+```
+
+With `"minus"` only negative numbers get a sign. Zero padding still goes after it:
+
+```python
+class Transfer(Record, layout=Delimited()):
+    amount: Annotated[Decimal, Field(signed="minus")]
+    days: Annotated[int, Field(signed="minus")]
+
+
+assert Transfer.format(Transfer(Decimal("-12.50"), 3)) == "-12.50,3"
+assert Transfer.parse("-12.50,3") == Transfer(Decimal("-12.50"), 3)
+
+
+class Ledger(Record, layout=Fixed()):
+    change: Annotated[int, Field(1, 8, signed="minus", pad="0")]
+
+
+assert Ledger.format(Ledger(-1234)) == "-0001234"
+assert Ledger.format(Ledger(1234)) == "00001234"
 ```
 
 ## 12. Custom converters
@@ -640,6 +678,56 @@ else:
 
 A converter replaces the built-in conversion, so `fmt`, `implied_decimals`, `signed`,
 `true_values` and `false_values` can't be combined with it.
+
+A converter is also the way to read a format punchcard is strict about. ISO
+timestamps that write UTC as `Z` (`2026-12-07T09:30:00Z`) are rejected by a plain
+`datetime` field, because Python writes that offset back as `+00:00`, not `Z`:
+
+```python
+class Event(Record, layout=Delimited()):
+    name: str
+    at: datetime
+
+
+try:
+    Event.parse("deploy,2026-12-07T09:30:00Z")
+except ParseError as error:
+    assert error.field == "at"
+else:
+    raise AssertionError("expected a ParseError")
+```
+
+Built-in support for `Z` is planned for a later version. Until then, a short converter
+reads and writes it:
+
+```python
+from datetime import UTC
+
+
+class UtcZ:
+    """An aware datetime written in UTC with a "Z", such as 2026-12-07T09:30:00Z."""
+
+    def parse(self, text: str) -> datetime:
+        value = datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+        if self.format(value) != text:  # strptime also accepts "2026-12-7T9:30:00Z"
+            raise ValueError("expected YYYY-MM-DDTHH:MM:SSZ")
+        return value
+
+    def format(self, value: datetime) -> str:
+        if value.tzinfo is None:
+            raise ValueError("a naive datetime has no UTC time")
+        return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class UtcEvent(Record, layout=Delimited()):
+    name: str
+    at: Annotated[datetime, Field(converter=UtcZ())]
+
+
+event = UtcEvent.parse("deploy,2026-12-07T09:30:00Z")
+assert event.at == datetime(2026, 12, 7, 9, 30, tzinfo=UTC)
+assert UtcEvent.format(event) == "deploy,2026-12-07T09:30:00Z"
+```
 
 ## 13. Bad lines: skip or collect
 
@@ -689,6 +777,11 @@ code means:
 from punchcard import MultiRecord, RawLine
 
 
+def cents(start: int, end: int) -> Field:
+    """Money as zero-padded cents, as used by several of the record types."""
+    return Field(start, end, implied_decimals=2, align="right", pad="0")
+
+
 class BatchStart(Record, layout=Fixed(length=20)):
     kind: Annotated[str, Field(1, 1, const=True)] = "H"
     batch: Annotated[str, Field(2, 9)] = ""
@@ -705,6 +798,7 @@ class Line(Record, layout=Fixed(length=20)):
 class BatchEnd(Record, layout=Fixed(length=20)):
     kind: Annotated[str, Field(1, 1, const=True)] = "T"
     count: Annotated[int, Field(2, 7, pad="0")] = 0
+    total: Annotated[Decimal, cents(8, 17)] = Decimal(0)
 
 
 batch_file = MultiRecord[BatchStart | Line | BatchEnd](
@@ -716,12 +810,12 @@ batch = [
     BatchStart(batch="B-17"),
     Line(amount=Decimal("19.99")),
     Line(amount=Decimal("-5.00")),
-    BatchEnd(count=2),
+    BatchEnd(count=2, total=Decimal("14.99")),
 ]
 assert batch_file.write("batch.txt", batch) == 4
 with open("batch.txt", encoding="utf-8") as f:
     assert f.read() == (
-        "HB-17    20261206   \nD000000199I         \nD000000050}         \nT000002             \n"
+        "HB-17    20261206   \nD000000199I         \nD000000050}         \nT0000020000001499   \n"
     )
 ```
 
@@ -734,8 +828,9 @@ for record in batch_file.read("batch.txt"):
     match record:
         case Line(amount=amount):
             total += amount
-        case BatchEnd(count=count):
+        case BatchEnd(count=count, total=expected):
             assert count == 2
+            assert total == expected
 assert total == Decimal("14.99")
 ```
 
@@ -760,8 +855,27 @@ Some rules:
   `escapechar` and `quoting`.
 - Fixed types may have different lengths, but then each must declare `length`.
 - `read` takes the same `errors=` and `skip_blank=` options as `Record.read`.
+- A `const` field at the discriminator, like `kind` here, must match the type's code.
+  Otherwise the lines a type writes would be read back as another type (see below).
 - `MultiRecord[BatchStart | Line | BatchEnd](...)` tells a type checker which records
   `read` returns. Without it, mypy can't work out the type from the dict.
+
+```python
+try:
+    MultiRecord(Field(1, 1), {"H": BatchStart, "X": Line})
+except SchemaError as error:
+    assert str(error) == (
+        "MultiRecord type 'X' is Line, but its constant field 'kind' at the "
+        "discriminator (cols 1-1) writes 'D'; the code and the constant must agree"
+    )
+else:
+    raise AssertionError("expected a SchemaError")
+```
+
+`cents` above is a plain function that returns a `Field`, so options shared by several
+fields are written once. A type alias can't carry them yet: an alias such as
+`Annotated[Decimal, Field(implied_decimals=2)]` combined with a field's own
+`Field(8, 17)` would be two `Field`s in one annotation, which is a `SchemaError`.
 
 ## 15. Types
 
@@ -775,12 +889,13 @@ Some rules:
 | `date` | `fmt`, or ISO `YYYY-MM-DD`; must match exactly | `fmt`, or ISO | `fmt` |
 | `datetime` | `fmt`, or ISO `YYYY-MM-DDTHH:MM:SS`; must match exactly | `fmt`, or ISO | `fmt` |
 | `time` | `fmt`, or ISO `HH:MM:SS`; must match exactly | `fmt`, or ISO | `fmt` |
-| an `Enum` | by value | `.value` | — |
-| `Literal[...]` | one of the values | as-is | — |
+| an `Enum` | by value | `.value` | `signed`, for `int` values |
+| `Literal[...]` | one of the values | as-is | `signed`, for `int` values |
 | anything | your converter's `parse` | your converter's `format` | `converter` |
 
 Any of these can be made optional with `| None`. With `%Y` in `fmt`, years must be
-1000–9999.
+1000–9999. ISO timestamps with `Z` for UTC need a converter for now
+([section 12](#12-custom-converters)).
 
 ## What's not here yet
 

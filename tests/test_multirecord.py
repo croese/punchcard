@@ -85,12 +85,15 @@ class TestFixedRead:
         assert caught.value.record_type is Entry
 
     def test_const_is_still_enforced(self) -> None:
-        # §13.2: a const field is checked even when the discriminator already matched.
-        multi = MultiRecord(Field(1, 1), {"6": Entry, "X": Entry})
-        with pytest.raises(
-            ParseError, match=r"field 'record_type'.*expected constant '6', got 'X'"
-        ):
-            list(multi.read(["X" + LINES[2][1:]]))
+        # §13.2: a const field is checked on read even when the discriminator matched.
+        class Versioned(Record, layout=Fixed(length=3)):
+            kind: Annotated[str, Field(1, 1)]
+            version: Annotated[str, Field(2, 3, const=True)] = "v2"
+
+        multi = MultiRecord(Field(1, 1), {"V": Versioned})
+        assert list(multi.read(["Vv2"])) == [Versioned("V")]
+        with pytest.raises(ParseError, match=r"field 'version'.*expected constant 'v2', got 'v1'"):
+            list(multi.read(["Vv1"]))
 
     def test_empty_lines(self) -> None:
         lines = ["\n", LINES[0], "\r\n"]
@@ -426,6 +429,73 @@ def test_on_unknown_must_be_known() -> None:
 def test_one_class_under_several_codes() -> None:
     multi = MultiRecord(Field(1, 1), {"A": Text, "B": Text})
     assert list(multi.read(["A\n", "B\n"])) == [Text("A"), Text("B")]
+
+
+# -- a const field at the discriminator must match its code (§5.6) ------------------------
+
+
+class Coded(Record, layout=Fixed(length=4)):
+    code: Annotated[int, Field(1, 2, const=True, pad="0")] = 6
+    text: Annotated[str, Field(3, 4)] = ""
+
+
+class CodedRow(Record, layout=Delimited()):
+    a: str
+    kind: Annotated[str, Field(const=True)] = "K"
+
+
+@pytest.mark.parametrize(
+    ("discriminator", "types", "message"),
+    [
+        # Regression: Entry's record_type is "6"; registered as "5", it was accepted and
+        # its own output then read back as a BatchHeader line.
+        (
+            Field(1, 1),
+            {"5": Entry},
+            "MultiRecord type '5' is Entry, but its constant field 'record_type' at the "
+            "discriminator (cols 1-1) writes '6'; the code and the constant must agree",
+        ),
+        # The same class under two codes: at least one disagrees with its constant.
+        (Field(1, 1), {"6": Entry, "X": Entry}, "MultiRecord type 'X' is Entry"),
+        # The code is compared with the written text: a zero-padded 6 is "06".
+        (
+            Field(1, 2),
+            {"6": Coded},
+            "constant field 'code' at the discriminator (cols 1-2) writes '06'",
+        ),
+        (2, {"X": CodedRow}, "constant field 'kind' at the discriminator (column 2) writes 'K'"),
+    ],
+)
+def test_const_at_the_discriminator_must_match_the_code(
+    discriminator: Any, types: Any, message: str
+) -> None:
+    with pytest.raises(SchemaError, match=re.escape(message)):
+        MultiRecord(discriminator, types)
+
+
+def test_const_matching_the_code_round_trips() -> None:
+    multi = MultiRecord[Coded](Field(1, 2), {"06": Coded})
+    assert multi.write(out := io.StringIO(), [Coded(text="ab")]) == 1
+    assert list(multi.read(out.getvalue().splitlines())) == [Coded(text="ab")]
+    rows = MultiRecord[CodedRow](2, {"K": CodedRow})
+    assert list(rows.read(["x,K"])) == [CodedRow("x")]
+
+
+@pytest.mark.parametrize("discriminator", [Field(1, 1), Field(2, 2), Field(1, 3)])
+def test_const_not_exactly_at_the_discriminator_is_not_compared(discriminator: Field) -> None:
+    MultiRecord(discriminator, {"Z": Coded})  # Coded's const is at cols 1-2
+
+
+def test_const_default_that_cannot_be_written() -> None:
+    class Broken(Record, layout=Fixed(length=2)):
+        code: Annotated[int, Field(1, 1, const=True)] = 42
+
+    with pytest.raises(
+        SchemaError,
+        match=r"^MultiRecord can't write the constant at the discriminator of Broken: "
+        r"field 'code' \(cols 1-1\): '42' is 2 characters, field width is 1$",
+    ):
+        MultiRecord(Field(1, 1), {"4": Broken})
 
 
 def test_types_are_copied() -> None:
