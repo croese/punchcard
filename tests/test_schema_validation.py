@@ -1,5 +1,6 @@
 """Every §8 rule (Fixed, plus the cross-layout ones) raises SchemaError with a clear message."""
 
+import io
 import re
 from dataclasses import field, fields, is_dataclass
 from datetime import date, datetime
@@ -293,6 +294,36 @@ def test_delimited_column_must_be_a_clean_name(column: Any) -> None:
 
         class Bad(Record, layout=Delimited()):
             a: Annotated[str, Field(column=column)]
+
+
+@pytest.mark.parametrize("char", ["|", '"', "\n", "\r"])
+def test_delimited_header_name_must_be_writable(char: str) -> None:
+    # Regression (§10): with quoting="none" and no escapechar this failed only at
+    # write time, as "cannot write the record".
+    column = f"a{char}b"
+    with check(
+        f"Bad.a: column {column!r} contains {char!r}, which quoting='none' can't write in "
+        "the header without an escapechar"
+    ):
+
+        class Bad(Record, layout=Delimited(sep="|", quoting="none", header=True)):
+            a: Annotated[str, Field(column=column)]
+
+
+def test_delimited_header_name_writable_with_escapechar_or_quoting() -> None:
+    class Escaped(Record, layout=Delimited(quoting="none", escapechar="\\", header=True)):
+        a: Annotated[str, Field(column="a,b")]
+
+    class Quoted(Record, layout=Delimited(header=True)):
+        a: Annotated[str, Field(column="a,b")]
+
+    class NoHeader(Record, layout=Delimited(quoting="none")):
+        a: Annotated[str, Field(column="a,b")]  # never written
+
+    out = io.StringIO()
+    Escaped.write(out, [])
+    Quoted.write(out, [])
+    assert out.getvalue() == 'a\\,b\n"a,b"\n'
 
 
 def test_column_on_a_fixed_record() -> None:

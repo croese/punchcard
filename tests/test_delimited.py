@@ -435,6 +435,29 @@ def test_utf8_bom_is_ignored_by_default(tmp_path: Path) -> None:
     assert list(Customer.read(path)) == [BOB]
 
 
+@pytest.mark.parametrize("first", ["id", '"id"'])
+def test_header_bom_is_removed_from_a_caller_opened_file(tmp_path: Path, first: str) -> None:
+    # Regression (§10): a file opened as plain utf-8 keeps the BOM, which used to give
+    # "unexpected column '\ufeffid' in the header". Quoted, it left the quotes in the name.
+    path = tmp_path / "bom.psv"
+    path.write_bytes(b"\xef\xbb\xbf" + f"{first}|name|signup|E-Mail\n2|Bob|02/06/2026|\n".encode())
+    with path.open(encoding="utf-8") as f:
+        assert list(Customer.read(f)) == [BOB]
+    assert list(Customer.read(["\ufeff" + f"{first}|name|signup|E-Mail\n"])) == []
+
+
+def test_bom_on_a_later_line_is_data() -> None:
+    class Text(Record, layout=Delimited(header=True)):
+        text: str
+
+    assert list(Text.read(["text\n", "\ufeffa\n"])) == [Text("\ufeffa")]
+
+
+def test_header_is_the_first_non_empty_row_even_with_skip_blank_false() -> None:
+    text = "\n\nid|name|signup|E-Mail\n2|Bob|02/06/2026|\n"
+    assert list(Customer.read(lines(text), skip_blank=False)) == [BOB]
+
+
 def test_reader_closes_the_file(tmp_path: Path) -> None:
     path = tmp_path / "notes.csv"
     Note.write(path, [Note("a", 1), Note("b", 2)])

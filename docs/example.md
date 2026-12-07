@@ -332,6 +332,19 @@ assert Customer.parse('1|"Ann ""Annie"" Lee"|01/05/2026|') == ann
 An empty value in an Optional field reads as `None`, and `None` is written as an
 empty value. Blank required fields follow the [rules in section 4](#4-blank-fields-and-none).
 
+Values are stripped of surrounding whitespace, quoted ones too: `csv` removes the
+quotes before punchcard sees the value. When surrounding whitespace matters, set
+`strip=False`:
+
+```python
+class Label(Record, layout=Delimited()):
+    trimmed: str
+    exact: Annotated[str, Field(strip=False)]
+
+
+assert Label.parse('" a "," a "') == Label("a", " a ")
+```
+
 ### Headers
 
 `write` puts the header first. It isn't included in the count:
@@ -352,6 +365,16 @@ rows = [
     "12/06/2026||Dee|7\n",
 ]
 assert list(Customer.read(rows)) == [Customer(id=7, name="Dee", signup=date(2026, 12, 6))]
+```
+
+The header is the first non-empty row. A byte-order mark at its start is removed
+even when you opened the file yourself without `utf-8-sig`:
+
+```python
+import io
+
+with_bom = io.StringIO("\ufeffid|name|signup|E-Mail\n7|Dee|12/06/2026|\n")
+assert [c.id for c in Customer.read(with_bom)] == [7]
 ```
 
 A missing column is an error, unless its field has a default. An unknown column is
@@ -434,8 +457,24 @@ class Sale(Record, layout=Delimited(quoting="nonnumeric")):
 assert Sale.format(Sale("A-1", 3, Decimal("9.50"))) == '"A-1",3,9.50'
 ```
 
-With `quoting="none"` and no `escapechar`, a value that contains the separator
-can't be written, so `format` raises `FormatError` rather than write a broken line.
+With `quoting="none"` and no `escapechar`, a value that contains the separator, the
+quote character or a line break can't be written, so `format` raises `FormatError`
+rather than write a broken line. A column name like that can't go in the header,
+so with `header=True` it's a `SchemaError` when the class is defined:
+
+```python
+try:
+
+    class Export(Record, layout=Delimited(quoting="none", header=True)):
+        total: Annotated[int, Field(column="Total, USD")]
+except SchemaError as error:
+    assert str(error) == (
+        "Export.total: column 'Total, USD' contains ',', which quoting='none' can't "
+        "write in the header without an escapechar"
+    )
+else:
+    raise AssertionError("expected a SchemaError")
+```
 
 ## 10. Types
 

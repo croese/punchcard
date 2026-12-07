@@ -98,7 +98,7 @@ class DelimitedSchema[T](Schema[T]):
     @override
     def read(self, source: Source, encoding: str, skip_blank: bool) -> Generator[T]:
         with closing(iter_lines(source, encoding)) as lines:
-            tracker = _LineTracker(lines)
+            tracker = _LineTracker(_strip_bom(lines) if self.layout.header else lines)
             reader = csv.reader(tracker, self._read_dialect)
             columns = self._positional
             expect_header = self.layout.header
@@ -112,7 +112,7 @@ class DelimitedSchema[T](Schema[T]):
                     raise self._line_error(f"malformed line: {exc}", raw, line_no) from exc
                 line_no, raw = tracker.take()
                 if not row:  # an empty line
-                    if skip_blank:
+                    if skip_blank or expect_header:  # the header is the first non-empty row
                         continue
                     row = [""]
                 if expect_header:
@@ -264,6 +264,17 @@ class DelimitedSchema[T](Schema[T]):
         )
 
 
+def _strip_bom(lines: Iterator[tuple[int, str]]) -> Generator[tuple[int, str]]:
+    """Drop a byte-order mark from the first line, so the header matches whatever the
+    source (a caller-opened file may not have used ``utf-8-sig``).
+
+    Done before `csv` sees the line: after it, a BOM before a quoted first cell would
+    leave the quotes in the cell text.
+    """
+    for line_no, line in lines:
+        yield line_no, line.removeprefix("\ufeff") if line_no == 1 else line
+
+
 def _columns(names: list[str]) -> str:
     noun = "column" if len(names) == 1 else "columns"
     return f"{noun} {', '.join(repr(n) for n in names)}"
@@ -296,6 +307,20 @@ def compile_delimited[T](
                 f"{cls.__name__}: fields {by_column[column]!r} and {spec.name!r} "
                 f"both use column {column!r}"
             )
+        if layout.header:
+            _check_header_name(owner, column, layout)
         by_column[column] = spec.name
         fields.append(DelimitedField(**spec.common(), column=column, position=position))
     return DelimitedSchema(cls, layout, fields)
+
+
+def _check_header_name(owner: str, column: str, layout: Delimited) -> None:
+    """With quoting="none" and no escapechar, the header row couldn't be written."""
+    if layout.quoting != "none" or layout.escapechar is not None:
+        return
+    for char in (layout.sep, layout.quotechar, "\r", "\n"):
+        if char is not None and char in column:
+            raise SchemaError(
+                f"{owner}: column {column!r} contains {char!r}, which quoting='none' can't "
+                "write in the header without an escapechar"
+            )
