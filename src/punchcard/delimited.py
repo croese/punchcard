@@ -81,7 +81,7 @@ class DelimitedSchema[T](Schema[T]):
         super().__init__(record_type, layout)
         self.fields = tuple(fields)
         self._positional = _Columns(len(fields), tuple(range(len(fields))))
-        self._read_dialect = dialect(layout, write=False)
+        self.read_dialect = dialect(layout, write=False)
         self._write_dialect = dialect(layout, write=True)
 
     @property
@@ -96,36 +96,44 @@ class DelimitedSchema[T](Schema[T]):
     # -- reading ---------------------------------------------------------------------
 
     @override
-    def read(self, source: Source, encoding: str, skip_blank: bool) -> Generator[T]:
-        with closing(iter_lines(source, encoding)) as lines:
-            tracker = _LineTracker(_strip_bom(lines) if self.layout.header else lines)
-            reader = csv.reader(tracker, self._read_dialect)
-            columns = self._positional
-            expect_header = self.layout.header
-            while True:
-                try:
-                    row = next(reader)
-                except StopIteration:
-                    return
-                except csv.Error as exc:
-                    line_no, raw = tracker.take()
-                    raise self._line_error(f"malformed line: {exc}", raw, line_no) from exc
-                line_no, raw = tracker.take()
-                if not row:  # an empty line
-                    if skip_blank or expect_header:  # the header is the first non-empty row
-                        continue
-                    row = [""]
+    def read(self, source: Source, encoding: str, skip_blank: bool) -> Generator[T | ParseError]:
+        columns = self._positional
+        expect_header = self.layout.header
+        rows = iter_rows(
+            source, encoding, self.read_dialect, skip_blank=skip_blank, strip_bom=expect_header
+        )
+        with closing(rows):
+            for row in rows:
                 if expect_header:
-                    columns = self._match_header(row, raw, line_no)
+                    if row.cells == []:
+                        continue  # the header is the first non-empty row
+                    columns = self._match_header(self._cells(row), row.raw, row.line_no)
                     expect_header = False
                     continue
-                yield self._parse_row(row, columns, raw, line_no)
+                yield self.parse_row(row, columns)
+
+    def parse_row(self, row: "Row", columns: "_Columns | None" = None) -> T | ParseError:
+        """Parse one row from `iter_rows`; a bad row gives its `ParseError`."""
+        try:
+            return self._parse_row(
+                self._cells(row), columns or self._positional, row.raw, row.line_no
+            )
+        except ParseError as error:
+            return error
+
+    def _cells(self, row: "Row") -> list[str]:
+        """The row's cells; raises the `ParseError` for a malformed one."""
+        if isinstance(row.cells, csv.Error):
+            raise self._line_error(
+                f"malformed line: {row.cells}", row.raw, row.line_no
+            ) from row.cells
+        return row.cells or [""]  # an empty line, kept by skip_blank=False
 
     @override
     def parse(self, line: str, *, line_no: int | None = None) -> T:
         raw = strip_terminator(line)
         try:
-            rows = list(csv.reader(io.StringIO(line, newline=""), self._read_dialect))
+            rows = list(csv.reader(io.StringIO(line, newline=""), self.read_dialect))
         except csv.Error as exc:
             raise self._line_error(f"malformed line: {exc}", raw, line_no) from exc
         if len(rows) > 1:
@@ -262,6 +270,48 @@ class DelimitedSchema[T](Schema[T]):
             raw=raw,
             record_type=self.record_type,
         )
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class Row:
+    """One record's cells from `iter_rows`, with where it came from."""
+
+    line_no: int
+    """The first physical line of the record."""
+    raw: str
+    """The record's full text, without the final line ending."""
+    cells: list[str] | csv.Error
+    """``[]`` for an empty line; the `csv.Error` for a malformed record."""
+
+
+def iter_rows(
+    source: Source,
+    encoding: str,
+    read_dialect: type[csv.Dialect],
+    *,
+    skip_blank: bool,
+    strip_bom: bool,
+) -> Generator[Row]:
+    """Split `source` into rows with `csv`, remembering each row's lines.
+
+    A malformed record is yielded with its error rather than raised, and reading goes
+    on with the next line: `csv` starts each record afresh.
+    """
+    with closing(iter_lines(source, encoding)) as lines:
+        tracker = _LineTracker(_strip_bom(lines) if strip_bom else lines)
+        reader = csv.reader(tracker, read_dialect)
+        while True:
+            cells: list[str] | csv.Error
+            try:
+                cells = next(reader)
+            except StopIteration:
+                return
+            except csv.Error as exc:
+                cells = exc
+            line_no, raw = tracker.take()
+            if cells == [] and skip_blank:
+                continue
+            yield Row(line_no, raw, cells)
 
 
 def _strip_bom(lines: Iterator[tuple[int, str]]) -> Generator[tuple[int, str]]:

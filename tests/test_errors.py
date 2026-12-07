@@ -3,11 +3,31 @@
 import pickle
 from dataclasses import replace
 from decimal import Decimal
+from pathlib import Path
+from typing import Annotated
 
 import pytest
 
-from models import DETAIL, Customer, Detail, detail_line
-from punchcard import FormatError, ParseError, PunchcardError, SchemaError
+from models import DETAIL, DETAIL_LINE, Customer, Detail, ach, detail_line
+from punchcard import (
+    ErrorGroup,
+    Field,
+    Fixed,
+    FormatError,
+    ParseError,
+    PunchcardError,
+    Record,
+    SchemaError,
+)
+from punchcard.io import OnError
+
+
+class Checked(Record, layout=Fixed()):
+    n: Annotated[int, Field(1, 1)] = 0
+
+    def __post_init__(self) -> None:
+        if self.n == 2:
+            raise ValueError("two is not allowed")
 
 
 def parse_error(line: str, line_no: int | None = None) -> ParseError:
@@ -17,8 +37,9 @@ def parse_error(line: str, line_no: int | None = None) -> ParseError:
 
 
 def test_hierarchy() -> None:
-    for kind in (SchemaError, ParseError, FormatError):
+    for kind in (SchemaError, ParseError, FormatError, ErrorGroup):
         assert issubclass(kind, PunchcardError)
+    assert issubclass(ErrorGroup, ExceptionGroup)
     assert issubclass(PunchcardError, Exception)
 
 
@@ -142,4 +163,169 @@ def test_errors_survive_pickling(kind: type[ParseError] | type[FormatError]) -> 
         (1, 2),
         "ab",
         Detail,
+    )
+
+
+# -- errors="skip" / "collect" and ErrorGroup -------------------------------------------
+
+BAD_AMOUNT = detail_line(amount="00012A4567")
+BAD_DATE = detail_line(effective="20261306")
+
+
+def lines_with_errors() -> list[str]:
+    return [DETAIL_LINE + "\n", BAD_AMOUNT + "\n", "\n", BAD_DATE + "\n", DETAIL_LINE + "\n"]
+
+
+def test_raise_stops_at_the_first_error_and_closes_the_reader(tmp_path: Path) -> None:
+    path = tmp_path / "details.txt"
+    path.write_text("".join(lines_with_errors()), encoding="utf-8")
+    reader = Detail.read(path)
+    assert next(reader) == DETAIL
+    with pytest.raises(ParseError, match=r"^line 2, field 'amount'"):
+        next(reader)
+    with pytest.raises(StopIteration):
+        next(reader)
+    assert reader.errors == [] and reader.records == []
+
+
+def test_skip_drops_bad_lines_and_records_their_errors() -> None:
+    reader = Detail.read(lines_with_errors(), errors="skip")
+    assert list(reader) == [DETAIL, DETAIL]
+    assert [(e.line_no, e.field) for e in reader.errors] == [(2, "amount"), (4, "effective")]
+    assert reader.records == []  # only "collect" keeps them
+
+
+def test_skip_errors_fill_in_as_you_go() -> None:
+    reader = Detail.read(lines_with_errors(), errors="skip")
+    assert next(reader) == DETAIL
+    assert reader.errors == []
+    assert next(reader) == DETAIL
+    assert len(reader.errors) == 2
+
+
+def test_collect_raises_one_group_at_the_end() -> None:
+    reader = Detail.read(lines_with_errors(), errors="collect")
+    seen = []
+    with pytest.raises(ErrorGroup) as caught:
+        for record in reader:
+            seen.append(record)
+    assert seen == [DETAIL, DETAIL]
+    assert reader.records == [DETAIL, DETAIL]
+    group = caught.value
+    assert str(group) == "2 lines could not be read (2 sub-exceptions)"
+    assert group.exceptions == tuple(reader.errors)
+    assert [e.line_no for e in group.exceptions] == [2, 4]
+    with pytest.raises(StopIteration):  # raised once; then the reader is done
+        next(reader)
+
+
+def test_collect_without_errors_just_ends() -> None:
+    reader = Detail.read([DETAIL_LINE], errors="collect")
+    assert list(reader) == [DETAIL]
+    assert reader.records == [DETAIL]
+
+
+def test_collect_one_error_message() -> None:
+    with pytest.raises(ErrorGroup, match=r"^1 line could not be read"):
+        list(Detail.read([BAD_AMOUNT], errors="collect"))
+
+
+def test_error_group_is_caught_as_either_kind() -> None:
+    def read_all() -> None:
+        list(Detail.read(lines_with_errors(), errors="collect"))
+
+    with pytest.raises(PunchcardError):
+        read_all()
+
+    caught: list[ParseError] = []
+    try:
+        read_all()
+    except* ParseError as group:
+        assert isinstance(group, ErrorGroup)
+        caught.extend(group.exceptions)
+    assert len(caught) == 2
+
+
+def test_splitting_keeps_it_an_error_group() -> None:
+    with pytest.raises(ErrorGroup) as caught:
+        list(Detail.read(lines_with_errors(), errors="collect"))
+    amounts, rest = caught.value.split(lambda e: isinstance(e, ParseError) and e.field == "amount")
+    assert isinstance(amounts, ErrorGroup) and isinstance(rest, ErrorGroup)
+    assert [e.field for e in amounts.exceptions] == ["amount"]
+    assert [e.field for e in rest.exceptions] == ["effective"]
+    assert amounts.message == caught.value.message
+
+
+def test_error_group_survives_pickling() -> None:
+    with pytest.raises(ErrorGroup) as caught:
+        list(Detail.read(lines_with_errors(), errors="collect"))
+    copy = pickle.loads(pickle.dumps(caught.value))
+    assert isinstance(copy, ErrorGroup)
+    assert [str(e) for e in copy.exceptions] == [str(e) for e in caught.value.exceptions]
+
+
+def test_post_init_value_errors_are_skippable() -> None:
+    reader = Checked.read(["1\n", "2\n", "3\n"], errors="skip")
+    assert list(reader) == [Checked(1), Checked(3)]
+    assert [str(e) for e in reader.errors] == [
+        "line 2: Checked rejected the values: two is not allowed"
+    ]
+
+
+def test_other_exceptions_propagate_whatever_the_mode() -> None:
+    with pytest.raises(TypeError, match="expected lines of text"):
+        list(Detail.read([b"bytes"], errors="skip"))  # type: ignore[list-item]
+
+
+def test_delimited_skip_and_collect() -> None:
+    text = [
+        "id|name|signup|E-Mail\n",
+        "1|Ann|01/05/2026|\n",
+        '"bad"x|y\n',
+        "2|Bob|bad|\n",
+        "3|Cy|03/07/2026|\n",
+        '4|"open\n',
+    ]
+    reader = Customer.read(text, errors="skip")
+    assert [c.id for c in reader] == [1, 3]
+    assert [str(e) for e in reader.errors] == [
+        "line 3: malformed line: '|' expected after '\"'",
+        "line 4, field 'signup' (column 3): could not parse 'bad' as date: "
+        "expected format '%m/%d/%Y'",
+        "line 6: malformed line: unexpected end of data",
+    ]
+
+
+@pytest.mark.parametrize("mode", ["skip", "collect"])
+def test_a_bad_header_is_raised_whatever_the_mode(mode: OnError) -> None:
+    with pytest.raises(ParseError, match=r"^line 1: unexpected column 'x' in the header$"):
+        list(Customer.read(["x|id|name|signup\n", "1|Ann|01/05/2026|\n"], errors=mode))
+    with pytest.raises(ParseError, match=r"^line 1: malformed line"):
+        list(Customer.read(['"id"x|name\n'], errors=mode))
+
+
+# -- snapshots of the new messages --------------------------------------------------------
+
+
+def test_str_multirecord_unknown_type() -> None:
+    with pytest.raises(ParseError) as caught:
+        list(ach().read([detail_line(record_type="7")]))
+    assert str(caught.value) == (
+        "line 1: unknown record type '7' in cols 1-1; expected one of '1', '5', '6', '8', '9'"
+    )
+
+
+def test_str_signed_and_choice_errors() -> None:
+    class Rec(Record, layout=Fixed()):
+        n: Annotated[int, Field(1, 4, signed="trailing")]
+        flag: Annotated[bool, Field(5, 5)]
+
+    with pytest.raises(ParseError) as caught:
+        Rec.parse("-12Y", line_no=3)
+    assert str(caught.value) == "line 3, field 'n' (cols 1-4): could not parse '-12Y' as int"
+    with pytest.raises(ParseError) as caught:
+        Rec.parse(" 12-?", line_no=4)
+    assert str(caught.value) == (
+        "line 4, field 'flag' (cols 5-5): could not parse '?' as bool: expected one of "
+        "'Y', '1', 'T', 'TRUE', 'N', '0', 'F', 'FALSE' (any case)"
     )

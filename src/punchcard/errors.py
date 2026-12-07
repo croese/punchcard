@@ -4,11 +4,13 @@
 PunchcardError
 ├── SchemaError    definition-time problems
 ├── ParseError     read-time problems
-└── FormatError    write-time problems
+├── FormatError    write-time problems
+└── ErrorGroup     every ParseError of a read with errors="collect"
 ```
 """
 
-from typing import Any, Self
+from collections.abc import Sequence
+from typing import Any, Self, override
 
 
 class PunchcardError(Exception):
@@ -108,3 +110,23 @@ class ParseError(_RecordError):
 
 class FormatError(_RecordError):
     """A record could not be turned into a line."""
+
+
+class ErrorGroup(PunchcardError, ExceptionGroup[ParseError]):
+    """Every `ParseError` from a read with ``errors="collect"``, raised at the end.
+
+    It is both a `PunchcardError` and an `ExceptionGroup`, so ``except PunchcardError``
+    and ``except* ParseError`` both catch it. Splitting it (as ``except*`` does) keeps
+    the parts `ErrorGroup` instances.
+    """
+
+    @override
+    @property
+    @override
+    def exceptions(self) -> tuple[ParseError, ...]:
+        """The errors, in line order. An `ErrorGroup` never nests another group."""
+        return super().exceptions  # type: ignore[return-value]
+
+    # typeshed types derive() as generic over any exception; ours only holds ParseErrors.
+    def derive(self, excs: Sequence[ParseError], /) -> "ErrorGroup":  # type: ignore[override]
+        return ErrorGroup(self.message, excs)

@@ -1,11 +1,12 @@
 """Every §8 rule (Fixed, plus the cross-layout ones) raises SchemaError with a clear message."""
 
+import enum
 import io
 import re
 from dataclasses import field, fields, is_dataclass
-from datetime import date, datetime
+from datetime import date
 from decimal import Decimal
-from typing import Annotated, Any, Optional
+from typing import Annotated, Any, Literal, Optional
 
 import pytest
 
@@ -200,9 +201,12 @@ def test_negative_implied_decimals() -> None:
             x: Annotated[Decimal, Field(1, 10, implied_decimals=-1)]
 
 
-@pytest.mark.parametrize(("tp", "name"), [(str, "str"), (int, "int"), (Decimal, "Decimal")])
+@pytest.mark.parametrize(
+    ("tp", "name"),
+    [(str, "str"), (int, "int"), (Decimal, "Decimal"), (float, "float"), (bool, "bool")],
+)
 def test_fmt_on_non_temporal(tp: type, name: str) -> None:
-    with check(f"Bad.x: fmt only applies to date fields, not {name}"):
+    with check(f"Bad.x: fmt only applies to date, datetime and time fields, not {name}"):
 
         class Bad(Record, layout=Fixed()):
             x: Annotated[tp, Field(1, 10, fmt="%Y")]  # type: ignore[valid-type]
@@ -211,16 +215,18 @@ def test_fmt_on_non_temporal(tp: type, name: str) -> None:
 @pytest.mark.parametrize(
     ("tp", "shown"),
     [
-        (float, "float"),
-        (bool, "bool"),
-        (datetime, "datetime"),
         (list[int], "list[int]"),
+        (bytes, "bytes"),
+        (complex, "complex"),
         (str | int, "str | int"),
         (Optional[str | int], "str | int | None"),  # noqa: UP045
     ],
 )
 def test_unsupported_type(tp: Any, shown: str) -> None:
-    with check(f"Bad.x: unsupported type {shown}; supported types are str, int, Decimal, date"):
+    with check(
+        f"Bad.x: unsupported type {shown}; supported types are str, int, Decimal, float, "
+        "bool, date, datetime, time, an Enum or a Literal, or pass Field(converter=...)"
+    ):
 
         class Bad(Record, layout=Fixed()):
             x: Annotated[tp, Field(1, 10)]
@@ -586,3 +592,149 @@ def test_no_gaps_and_derived_length() -> None:
 def test_schema_of_a_non_record(cls: type) -> None:
     with pytest.raises(TypeError, match="is not a record class; subclass Record with layout="):
         schema_of(cls)
+
+
+# -- milestone 3 options -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("tp", [int, Decimal, float])
+def test_signed_must_be_a_known_style(tp: type) -> None:
+    bad: Any = "both"
+    with check("Bad.x: signed must be 'leading', 'trailing' or 'overpunch', got 'both'"):
+
+        class Bad(Record, layout=Delimited()):
+            x: Annotated[tp, Field(signed=bad)]  # type: ignore[valid-type]
+
+
+@pytest.mark.parametrize(
+    ("tp", "name"), [(str, "str"), (bool, "bool"), (date, "date"), (Literal[1, 2], "Literal[1, 2]")]
+)
+def test_signed_only_on_numbers(tp: Any, name: str) -> None:
+    with check(f"Bad.x: signed only applies to int, Decimal and float fields, not {name}"):
+
+        class Bad(Record, layout=Delimited()):
+            x: Annotated[tp, Field(signed="leading")]
+
+
+@pytest.mark.parametrize("options", [Field(true_values=("J",)), Field(false_values=("N",))])
+def test_true_false_values_only_on_bool(options: Field) -> None:
+    with check("Bad.x: true_values and false_values only apply to bool fields, not str"):
+
+        class Bad(Record, layout=Delimited()):
+            x: Annotated[str, options]
+
+
+def _ANY(value: Any) -> Any:  # an invalid value the type checker shouldn't flag
+    return value
+
+
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        (Field(true_values=()), "true_values must be a non-empty tuple of strings, got ()"),
+        (Field(true_values=_ANY("Y")), "true_values must be a non-empty tuple of strings, got 'Y'"),
+        (
+            Field(false_values=_ANY(("N", 0))),
+            "false_values must be a non-empty tuple of strings, got ('N', 0)",
+        ),
+        (
+            Field(false_values=("N", "")),
+            "false_values can't contain '': a blank field never reaches the converter",
+        ),
+        (
+            Field(true_values=("Y", "x"), false_values=("X",)),
+            "'x' is in both true_values and false_values (they are compared ignoring case)",
+        ),
+    ],
+)
+def test_bool_values(options: Field, message: str) -> None:
+    with check(f"Bad.x: {message}"):
+
+        class Bad(Record, layout=Delimited()):
+            x: Annotated[bool, options]
+
+
+class Mixed(enum.Enum):
+    A = "a"
+    ONE = 1
+
+
+class Flagged(enum.Enum):
+    YES = True
+    NO = False
+
+
+class Empty(enum.Enum):
+    pass
+
+
+@pytest.mark.parametrize(
+    ("tp", "message"),
+    [
+        (Mixed, "Mixed values must be all str or all int, got 'a', 1"),
+        (Flagged, "Flagged values must be all str or all int, got True, False"),
+        (Empty, "enum Empty has no members"),
+        (Literal["a", 1], "Literal values must be all str or all int, got 'a', 1"),
+        (Literal[True], "Literal values must be all str or all int, got True"),
+        (Literal["a", None], "Literal values must be all str or all int, got 'a', None"),
+    ],
+)
+def test_choice_values(tp: Any, message: str) -> None:
+    with check(f"Bad.x: {message}"):
+
+        class Bad(Record, layout=Delimited()):
+            x: tp
+
+
+class Noop:
+    def parse(self, text: str) -> str:
+        return text
+
+    def format(self, value: str) -> str:
+        return value
+
+
+@pytest.mark.parametrize("converter", [str, object(), 5])
+def test_converter_needs_parse_and_format(converter: Any) -> None:
+    with check(f"Bad.x: converter must have parse() and format() methods, got {converter!r}"):
+
+        class Bad(Record, layout=Delimited()):
+            x: Annotated[str, Field(converter=converter)]
+
+
+@pytest.mark.parametrize(
+    ("options", "names"),
+    [
+        (Field(fmt="%Y"), "fmt"),
+        (Field(implied_decimals=2), "implied_decimals"),
+        (Field(signed="leading"), "signed"),
+        (Field(true_values=("J",), false_values=("N",)), "true_values, false_values"),
+    ],
+)
+def test_converter_replaces_builtin_options(options: Field, names: str) -> None:
+    options = Field(
+        **{f.name: getattr(options, f.name) for f in fields(options)} | {"converter": Noop()}
+    )
+    with check(
+        f"Bad.x: {names} can't be combined with a converter, which replaces the built-in "
+        "conversion; handle it in the converter"
+    ):
+
+        class Bad(Record, layout=Delimited()):
+            x: Annotated[Decimal, options]
+
+
+def test_converter_makes_any_annotation_supported() -> None:
+    class Fine(Record, layout=Delimited()):
+        x: Annotated[list[int], Field(converter=Noop())]
+
+    assert schema_of(Fine).record_type is Fine
+
+
+def test_field_repr_shows_only_what_is_set() -> None:
+    assert repr(Field()) == "Field()"
+    assert repr(Field(1, 4, pad="0")) == "Field(1, 4, pad='0')"
+    assert repr(Field(end=4)) == "Field(None, 4)"
+    assert (
+        repr(Field(column="E-Mail", signed="leading")) == "Field(column='E-Mail', signed='leading')"
+    )

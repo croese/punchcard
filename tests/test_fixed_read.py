@@ -271,9 +271,11 @@ def test_parse_error_closes_the_file(tracking_open: _TrackingOpen, tmp_path: Pat
     assert tracking_open.files[0].closed
 
 
-def test_unsupported_errors_mode() -> None:
-    bad: Any = "skip"
-    with pytest.raises(ValueError, match="errors='skip' is not supported yet"):
+def test_unknown_errors_mode() -> None:
+    bad: Any = "ignore"
+    with pytest.raises(
+        ValueError, match=r"^errors must be 'raise', 'skip' or 'collect', got 'ignore'$"
+    ):
         Detail.read([], errors=bad)
 
 
