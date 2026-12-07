@@ -12,7 +12,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Annotated, assert_type
 
-from models import DETAIL, Account, Detail
+from models import DETAIL, Account, Customer, Detail
 from punchcard import Field, Fixed, Record, RecordReader, Schema, schema_of
 
 
@@ -60,3 +60,15 @@ def class_arguments_and_field_specifiers_are_understood() -> None:
     Frozen("ab", seen=1)  # type: ignore[call-arg]
     assert_type(Sub.parse("..."), Sub)
     assert_type(Sub.read("in.txt"), RecordReader[Sub])
+
+
+def delimited_records_are_typed() -> None:
+    rows = Customer.read("c.psv")
+    assert_type(rows, RecordReader[Customer])
+    for row in rows:
+        assert_type(row, Customer)
+    assert_type(Customer.parse("1|Ann|01/05/2026|"), Customer)
+    assert_type(schema_of(Customer).length, int | None)
+    Customer(1, "Ann", date(2026, 1, 5))
+    Customer(1, "Ann")  # type: ignore[call-arg]
+    Customer("1", "Ann", date(2026, 1, 5))  # type: ignore[arg-type]

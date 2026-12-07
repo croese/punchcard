@@ -202,7 +202,9 @@ Customer.format(obj: Customer) -> str   # single line, no terminator
 from punchcard import MultiRecord
 
 ach = MultiRecord(
-    discriminator=Field(1, 1),  # Fixed: Field(start, end); Delimited: a 1-based column number, e.g. 1
+    discriminator=Field(
+        1, 1
+    ),  # Fixed: Field(start, end); Delimited: a 1-based column number, e.g. 1
     types={"1": FileHeader, "5": BatchHeader, "6": Detail, "8": BatchControl, "9": FileControl},
     on_unknown="error",  # or "skip" | "raw" (yields RawLine(line_no, text))
 )

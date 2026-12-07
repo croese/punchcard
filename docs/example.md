@@ -1,15 +1,39 @@
 # punchcard by example
 
 A worked example of everything punchcard supports so far. It follows one
-fixed-width payments file from definition to reading, writing and error handling.
+fixed-width payments file from definition to reading, writing and error handling,
+then a pipe-delimited customer file with a header row.
 
-**Status:** milestone 1, fixed-width records. Delimited files (CSV, pipe, ...) arrive
-in milestone 2. More types and multi-record files arrive in milestone 3. See
+**Status:** milestone 2, fixed-width and delimited records. More types and
+multi-record files arrive in milestone 3. See
 [What's not here yet](#whats-not-here-yet).
 
 Every code block on this page runs, in order, as part of the test suite
 (`tests/test_docs.py`). If the library changes and an example stops being true,
 the tests fail.
+
+## Contents
+
+**Fixed-width: a payments file**
+
+1. [Describe the record](#1-describe-the-record)
+2. [Format and parse one line](#2-format-and-parse-one-line)
+3. [Write a file, read it back](#3-write-a-file-read-it-back)
+4. [Blank fields and `None`](#4-blank-fields-and-none)
+5. [Errors tell you exactly where](#5-errors-tell-you-exactly-where)
+6. [Inspect the layout](#6-inspect-the-layout)
+7. [Mistakes are caught at definition time](#7-mistakes-are-caught-at-definition-time)
+8. [Text round-trip limits](#8-text-round-trip-limits)
+
+**Delimited: a customer file**
+
+9. [Delimited files](#9-delimited-files): [Headers](#headers), [Errors](#errors),
+   [Layout options](#layout-options)
+
+**Reference**
+
+10. [Types](#10-types)
+- [What's not here yet](#whats-not-here-yet)
 
 ## 1. Describe the record
 
@@ -289,11 +313,197 @@ assert Code.format(Code("12")) == "000012"
 assert Code.parse("000012").branch == "000012"
 ```
 
-## 9. Types
+## 9. Delimited files
+
+The same classes work for CSV, TSV, pipe-delimited and similar files. Use a
+`Delimited` layout. Fields need no `Field(...)`: each one's column is its position
+in the class.
+
+A CRM export looks like this:
+
+```text
+id|name|signup|E-Mail
+1|Ann Lee|01/05/2026|ann@example.com
+```
+
+```python
+from punchcard import Delimited
+
+
+class Customer(Record, layout=Delimited(sep="|", header=True)):
+    id: int
+    name: str
+    signup: Annotated[date, Field(fmt="%m/%d/%Y")]
+    email: Annotated[str | None, Field(column="E-Mail")] = None
+```
+
+- `header=True` means the first row holds column names. Each field's header name is
+  its field name unless `column=` says otherwise.
+- `Field` options that describe the value (`fmt`, `implied_decimals`, `const`,
+  `null_values`, `strip`) work as in fixed-width files. `start`, `end`, `align` and
+  `pad` are fixed-width only.
+
+Quoting follows the `csv` module. A value that contains the separator, a quote or a
+line break is quoted; quotes inside are doubled:
+
+```python
+ann = Customer(id=1, name='Ann "Annie" Lee', signup=date(2026, 1, 5))
+assert Customer.format(ann) == '1|"Ann ""Annie"" Lee"|01/05/2026|'
+assert Customer.parse('1|"Ann ""Annie"" Lee"|01/05/2026|') == ann
+```
+
+An empty value in an Optional field reads as `None`, and `None` is written as an
+empty value. Blank required fields follow the [rules in section 4](#4-blank-fields-and-none).
+
+Values are stripped of surrounding whitespace, quoted ones too: `csv` removes the
+quotes before punchcard sees the value. When surrounding whitespace matters, set
+`strip=False`:
+
+```python
+class Label(Record, layout=Delimited()):
+    trimmed: str
+    exact: Annotated[str, Field(strip=False)]
+
+
+assert Label.parse('" a "," a "') == Label("a", " a ")
+```
+
+### Headers
+
+`write` puts the header first. It isn't included in the count:
+
+```python
+assert Customer.write("customers.psv", [ann]) == 1
+with open("customers.psv", encoding="utf-8") as f:
+    assert f.read() == 'id|name|signup|E-Mail\n1|"Ann ""Annie"" Lee"|01/05/2026|\n'
+```
+
+On read, columns are matched by header name, so they may come in any order. This is
+`header_match="names"`, the default. `"exact"` requires the header to match the
+class exactly; `"ignore"` skips the first row and goes by position.
+
+```python
+rows = [
+    "signup|E-Mail|name|id\n",
+    "12/06/2026||Dee|7\n",
+]
+assert list(Customer.read(rows)) == [Customer(id=7, name="Dee", signup=date(2026, 12, 6))]
+```
+
+The header is the first non-empty row. A byte-order mark at its start is removed
+even when you opened the file yourself without `utf-8-sig`:
+
+```python
+import io
+
+with_bom = io.StringIO("\ufeffid|name|signup|E-Mail\n7|Dee|12/06/2026|\n")
+assert [c.id for c in Customer.read(with_bom)] == [7]
+```
+
+A missing column is an error, unless its field has a default. An unknown column is
+an error too, unless you pass `extra_columns="ignore"`:
+
+```python
+try:
+    list(Customer.read(["id|name|signup|E-Mail|notes\n"]))
+except ParseError as error:
+    assert str(error) == "line 1: unexpected column 'notes' in the header"
+else:
+    raise AssertionError("expected a ParseError")
+
+try:
+    list(Customer.read(["id|name\n"]))
+except ParseError as error:
+    assert str(error) == "line 1: the header is missing column 'signup'"
+else:
+    raise AssertionError("expected a ParseError")
+```
+
+`parse` and `format` work on one data line, so they always use the order of the
+class.
+
+### Errors
+
+A delimited error names the field and its 1-based `column_index` instead of
+character columns:
+
+```python
+try:
+    Customer.parse("1|Ann|13/45/2026|", line_no=12)
+except ParseError as error:
+    assert str(error) == (
+        "line 12, field 'signup' (column 3): could not parse '13/45/2026' as date: "
+        "expected format '%m/%d/%Y'"
+    )
+    assert error.column_index == 3
+else:
+    raise AssertionError("expected a ParseError")
+```
+
+A quoted value may span lines. Errors then report the line where the record starts:
+
+```python
+rows = [
+    "id|name|signup|E-Mail\n",
+    '1|"Ann\n',
+    'Lee"|01/05/2026|\n',
+]
+assert [c.name for c in Customer.read(rows)] == ["Ann\nLee"]
+
+try:
+    list(Customer.read(rows[:2]))  # the closing quote never comes
+except ParseError as error:
+    assert str(error) == "line 2: malformed line: unexpected end of data"
+else:
+    raise AssertionError("expected a ParseError")
+```
+
+### Layout options
+
+| Option | Default | Meaning |
+|---|---|---|
+| `sep` | `","` | the separator, one character |
+| `quotechar` | `'"'` | the quote character |
+| `escapechar` | `None` | escapes the separator and quotes instead of doubling quotes |
+| `quoting` | `"minimal"` | `"minimal"` quotes only when needed; `"all"` quotes every value; `"nonnumeric"` quotes all but numbers; `"none"` never quotes |
+| `header` | `False` | whether the first row is a header |
+| `header_match` | `"names"` | `"names"`, `"exact"` or `"ignore"` |
+| `extra_columns` | `"error"` | `"ignore"` skips unknown columns (by header name, or past the last field) |
+
+```python
+class Sale(Record, layout=Delimited(quoting="nonnumeric")):
+    sku: str
+    qty: int
+    price: Decimal
+
+
+assert Sale.format(Sale("A-1", 3, Decimal("9.50"))) == '"A-1",3,9.50'
+```
+
+With `quoting="none"` and no `escapechar`, a value that contains the separator, the
+quote character or a line break can't be written, so `format` raises `FormatError`
+rather than write a broken line. A column name like that can't go in the header,
+so with `header=True` it's a `SchemaError` when the class is defined:
+
+```python
+try:
+
+    class Export(Record, layout=Delimited(quoting="none", header=True)):
+        total: Annotated[int, Field(column="Total, USD")]
+except SchemaError as error:
+    assert str(error) == (
+        "Export.total: column 'Total, USD' contains ',', which quoting='none' can't "
+        "write in the header without an escapechar"
+    )
+else:
+    raise AssertionError("expected a SchemaError")
+```
+
+## 10. Types
 
 | Annotation | Read | Write | Options |
 |---|---|---|---|
-| `str` | as-is, after stripping the padded side | as-is | `align`, `pad`, `strip` |
+| `str` | as-is, after stripping (fixed-width: the padded side; delimited: surrounding whitespace) | as-is | `align`, `pad`, `strip` |
 | `int` | ASCII digits | digits | `pad` (e.g. `"0"`) |
 | `Decimal` | exact; `12.34`, or `1234` with `implied_decimals=2` | exact, never rounded | `implied_decimals`, `pad` |
 | `date` | `fmt`, or ISO `YYYY-MM-DD`; must match exactly | `fmt`, or ISO | `fmt` |
@@ -305,7 +515,6 @@ Any of these can be made optional with `| None`. Numbers are unsigned for now. W
 
 | Coming in | What |
 |---|---|
-| Milestone 2 | Delimited files (`Delimited` layout, headers, quoting) |
 | Milestone 3 | `bool`, `float`, enums, `Literal`, `datetime`, `time`; signed numbers and overpunch; custom converters; `errors="skip"` and `"collect"`; `MultiRecord` for header/detail/trailer files |
 | Milestone 4 | Full option reference, the optional pydantic adapter, and the first PyPI release |
 

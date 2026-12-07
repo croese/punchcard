@@ -3,10 +3,12 @@
 from punchcard.errors import FormatError, ParseError, PunchcardError, SchemaError
 from punchcard.fields import Field
 from punchcard.io import RecordReader
-from punchcard.layouts import Fixed
-from punchcard.record import Record, Schema, schema_of
+from punchcard.layouts import Delimited, Fixed
+from punchcard.record import Record, schema_of
+from punchcard.schema import Schema
 
 __all__ = [
+    "Delimited",
     "Field",
     "Fixed",
     "FormatError",

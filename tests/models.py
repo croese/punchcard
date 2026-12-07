@@ -4,7 +4,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Annotated
 
-from punchcard import Field, Fixed, Record
+from punchcard import Delimited, Field, Fixed, Record
 
 
 class Detail(Record, layout=Fixed(length=94), kw_only=True):
@@ -27,6 +27,27 @@ class Account(Record, layout=Fixed(length=40, fill=".")):
     balance: Annotated[Decimal | None, Field(12, 23, implied_decimals=2, pad="0")]
     rate: Annotated[Decimal, Field(24, 30)]
     opened: Annotated[date | None, Field(31, 40)]
+
+
+class Customer(Record, layout=Delimited(sep="|", header=True)):
+    """The §5.1 Delimited example from docs/design.md."""
+
+    id: int
+    name: str
+    signup: Annotated[date, Field(fmt="%m/%d/%Y")]
+    email: Annotated[str | None, Field(column="E-Mail")] = None
+
+
+class Ledger(Record, layout=Delimited()):
+    """Plain CSV with every Milestone 1 type, Optional fields and default options."""
+
+    ref: str
+    qty: int
+    amount: Decimal
+    cents: Annotated[Decimal, Field(implied_decimals=2)]
+    posted: date
+    memo: str | None = None
+    batch: int | None = None
 
 
 def detail_line(

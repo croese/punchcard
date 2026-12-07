@@ -1,5 +1,6 @@
 """Every §8 rule (Fixed, plus the cross-layout ones) raises SchemaError with a clear message."""
 
+import io
 import re
 from dataclasses import field, fields, is_dataclass
 from datetime import date, datetime
@@ -8,7 +9,7 @@ from typing import Annotated, Any, Optional
 
 import pytest
 
-from punchcard import Field, Fixed, Record, SchemaError, schema_of
+from punchcard import Delimited, Field, Fixed, Record, SchemaError, schema_of
 
 
 def check(message: str) -> Any:
@@ -247,6 +248,150 @@ def test_unresolvable_annotation() -> None:
             x: "Annotated[Missing, Field(1, 2)]"  # type: ignore[name-defined]  # noqa: F821
 
 
+# -- Delimited -------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("options", "option"),
+    [
+        (Field(1, 4), "start"),
+        (Field(end=4), "end"),
+        (Field(align="right"), "align"),
+        (Field(pad="0"), "pad"),
+    ],
+)
+def test_delimited_forbids_fixed_width_options(options: Field, option: str) -> None:
+    with check(
+        f"Bad.x: {option} is for Fixed records only; a Delimited field's column is its "
+        "position in the class"
+    ):
+
+        class Bad(Record, layout=Delimited()):
+            x: Annotated[str, options]
+
+
+def test_delimited_duplicate_column_names() -> None:
+    with check("Bad: fields 'a' and 'b' both use column 'a'"):
+
+        class Bad(Record, layout=Delimited(header=True)):
+            a: str
+            b: Annotated[str, Field(column="a")]
+
+
+def test_delimited_duplicate_column_overrides() -> None:
+    with check("Bad: fields 'a' and 'b' both use column 'Name'"):
+
+        class Bad(Record, layout=Delimited()):
+            a: Annotated[str, Field(column="Name")]
+            b: Annotated[str, Field(column="Name")]
+
+
+@pytest.mark.parametrize("column", ["", " Name", "Name ", 5])
+def test_delimited_column_must_be_a_clean_name(column: Any) -> None:
+    with check(
+        f"Bad.a: column must be a non-empty name without surrounding spaces, got {column!r}"
+    ):
+
+        class Bad(Record, layout=Delimited()):
+            a: Annotated[str, Field(column=column)]
+
+
+@pytest.mark.parametrize("char", ["|", '"', "\n", "\r"])
+def test_delimited_header_name_must_be_writable(char: str) -> None:
+    # Regression (§10): with quoting="none" and no escapechar this failed only at
+    # write time, as "cannot write the record".
+    column = f"a{char}b"
+    with check(
+        f"Bad.a: column {column!r} contains {char!r}, which quoting='none' can't write in "
+        "the header without an escapechar"
+    ):
+
+        class Bad(Record, layout=Delimited(sep="|", quoting="none", header=True)):
+            a: Annotated[str, Field(column=column)]
+
+
+@pytest.mark.parametrize("char", ["|", '"', "\n", "\r"])
+def test_delimited_unwritable_name_is_allowed_without_a_header(char: str) -> None:
+    # The same class as above with header=False: the names are never written (§5.3).
+    class Fine(Record, layout=Delimited(sep="|", quoting="none", header=False)):
+        a: Annotated[str, Field(column=f"a{char}b")]
+
+    out = io.StringIO()
+    assert Fine.write(out, [Fine("x")]) == 1
+    assert out.getvalue() == "x\n"
+    assert list(Fine.read(["x\n"])) == [Fine("x")]
+
+
+def test_delimited_header_name_writable_with_escapechar_or_quoting() -> None:
+    class Escaped(Record, layout=Delimited(quoting="none", escapechar="\\", header=True)):
+        a: Annotated[str, Field(column="a,b")]
+
+    class Quoted(Record, layout=Delimited(header=True)):
+        a: Annotated[str, Field(column="a,b")]
+
+    out = io.StringIO()
+    Escaped.write(out, [])
+    Quoted.write(out, [])
+    assert out.getvalue() == 'a\\,b\n"a,b"\n'
+
+
+def test_column_on_a_fixed_record() -> None:
+    with check(
+        "Bad.a: column only applies to Delimited records; Fixed fields use Field(start, end)"
+    ):
+
+        class Bad(Record, layout=Fixed()):
+            a: Annotated[str, Field(1, 2, column="A")]
+
+
+def test_delimited_record_needs_fields() -> None:
+    with check("Bad: a record needs at least one field"):
+
+        class Bad(Record, layout=Delimited()):
+            pass
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    [
+        ({"sep": ""}, "Delimited sep must be exactly one character, got ''"),
+        ({"sep": "||"}, "Delimited sep must be exactly one character, got '||'"),
+        ({"sep": None}, "Delimited sep must be exactly one character, got None"),
+        ({"sep": "\n"}, "Delimited sep cannot be a line break, got '\\n'"),
+        ({"quotechar": "''"}, "Delimited quotechar must be exactly one character, got \"''\""),
+        ({"escapechar": "\r"}, "Delimited escapechar cannot be a line break, got '\\r'"),
+        ({"sep": '"'}, "Delimited sep '\"' must differ from quotechar and escapechar"),
+        ({"escapechar": ","}, "Delimited sep ',' must differ from quotechar and escapechar"),
+        (
+            {"quotechar": "'", "escapechar": "'"},
+            'Delimited quotechar and escapechar must differ, both are "\'"',
+        ),
+        (
+            {"quoting": "some"},
+            "Delimited quoting must be 'minimal', 'all', 'nonnumeric' or 'none', got 'some'",
+        ),
+        ({"quotechar": None}, "Delimited quotechar=None needs quoting='none', not 'minimal'"),
+        ({"header": "yes"}, "Delimited header must be True or False, got 'yes'"),
+        (
+            {"header_match": "loose"},
+            "Delimited header_match must be 'exact', 'names' or 'ignore', got 'loose'",
+        ),
+        (
+            {"extra_columns": "keep"},
+            "Delimited extra_columns must be 'error' or 'ignore', got 'keep'",
+        ),
+    ],
+)
+def test_delimited_options(kwargs: dict[str, Any], message: str) -> None:
+    with check(message):
+        Delimited(**kwargs)
+
+
+def test_delimited_options_that_are_allowed() -> None:
+    Delimited(sep="\t", quotechar="'", escapechar="\\")
+    Delimited(quotechar=None, quoting="none")
+
+
 # -- class-level -----------------------------------------------------------------------
 
 
@@ -300,9 +445,12 @@ def test_missing_layout() -> None:
             x: Annotated[str, Field(1, 2)]
 
 
-@pytest.mark.parametrize("layout", [Fixed, 94, "Fixed(length=94)"])
+@pytest.mark.parametrize("layout", [Fixed, Delimited, 94, "Fixed(length=94)"])
 def test_invalid_layout(layout: Any) -> None:
-    with check(f"Bad: layout must be a layout instance such as Fixed(...), got {layout!r}"):
+    with check(
+        "Bad: layout must be a layout instance such as Fixed(...) or Delimited(...), "
+        f"got {layout!r}"
+    ):
 
         class Bad(Record, layout=layout):
             x: Annotated[str, Field(1, 2)]
