@@ -339,12 +339,13 @@ punchcard/
   pyproject.toml            # uv_build backend; no runtime deps
   uv.lock                   # committed
   .python-version           # 3.12 (lowest supported, so dev catches compat issues)
-  README.md                 # logo + short intro; expand in milestone 4
+  README.md                 # logo, NACHA worked example, delimited example; links absolute (PyPI renders it)
   RELEASING.md              # PyPI Trusted Publishing setup and release steps
   LICENSE                   # MIT
   docs/
     design.md               # this document; further docs go here, lowercase names
-    example.md              # worked example, run by the test suite
+    example.md              # worked example incl. "Using with Pydantic", run by the test suite
+    reference.md            # every option with its default, run by the test suite
   .github/workflows/        # ci.yml (tests on 3.12–3.14, lint, mypy); publish.yml (PyPI/TestPyPI)
   logo/                     # punchcard-logo.svg + make_logo.py (regenerates the SVG)
   .vscode/                  # shared editor settings: ruff format-on-save, pytest, mypy
@@ -366,7 +367,7 @@ punchcard/
     io.py                   # source/dest normalization, lazy reader, line ending handling
     errors.py
   tests/
-    test_package.py         # placeholder smoke test; delete once real tests exist
+    models.py               # record classes shared by several test files
     test_fixed_read.py
     test_fixed_write.py
     test_delimited.py
@@ -375,6 +376,9 @@ punchcard/
     test_schema_validation.py
     test_errors.py
     test_roundtrip.py       # property-based
+    test_docs.py            # runs the docs' code blocks; checks links and option coverage (§10)
+    test_packaging.py       # no runtime deps or extras; pydantic dev-only; distribution/import names
+    typing_check.py         # assert_type checks run by mypy (§10)
     fixtures/               # small sample files incl. a synthetic NACHA-style file
 ```
 
@@ -418,6 +422,8 @@ The project is managed **entirely with [uv](https://docs.astral.sh/uv/)**. Do no
 - Error messages: snapshot-style tests for `str(ParseError)`.
 - Streaming: read a generated 1M-line file and assert memory stays bounded (use `tracemalloc` and a generous threshold; mark it `slow`).
 - `uv run mypy` passes (strict, over `src` and `tests`). Include a `tests/typing_check.py` that uses `assert_type` to verify: `Customer.read(...)` is a `RecordReader[Customer]` that iterates as `Customer`; `Customer.parse(...)` is a `Customer`; and the generated `__init__` is checked (a missing required argument is a type error, verified with `# type: ignore[call-arg]` under `warn_unused_ignores`).
+- Docs are tested (`tests/test_docs.py`): every `python` block in `README.md`, `docs/example.md` and `docs/reference.md` runs; the README's sample text equals the file its code writes; relative links in `docs/` resolve; README links are absolute (they must work on PyPI) and point at files that exist; and `docs/reference.md` names every public option, with the list read from the code so a new option without docs fails the test.
+- Packaging is tested (`tests/test_packaging.py`): no runtime dependencies and no extras; pydantic only in the dev group; distribution `pypunchcard`, import `punchcard`.
 - Coverage target: ≥ 95% line coverage on `src/`.
 
 ## 11. Milestones
@@ -425,7 +431,9 @@ The project is managed **entirely with [uv](https://docs.astral.sh/uv/)**. Do no
 1. **Core fixed-width:** `Field`, `Fixed`, `Record`, `schema_of`, schema validation, str/int/Decimal/date converters, `parse`/`format`/`read`/`write`, errors with `errors="raise"`.
 2. **Delimited:** `Delimited` layout, header handling, quoting via `csv`.
 3. **Completeness:** remaining converters (bool, enum, Literal, float, time, datetime, signs, overpunch), custom converters, `errors="skip"|"collect"`, `MultiRecord`.
-4. **Polish:** README with a NACHA-style worked example (logo from `logo/punchcard-logo.svg` at the top), docs for every option, a **"Using with Pydantic"** section in `docs/example.md`, and the first PyPI release. The Pydantic section shows the three patterns from §3 (validate and serialize with `TypeAdapter`, fill an app model with `from_attributes=True`, validate in `__post_init__` for line-numbered `ParseError`s). It runs as a test like the rest of the example, with Pydantic added as a **dev-only** dependency (`uv add --dev pydantic`). punchcard itself has no extras and no runtime dependencies.
+4. **Polish:** README with a NACHA-style worked example (logo from `logo/punchcard-logo.svg` at the top), docs for every option (`docs/reference.md`), and a **"Using with Pydantic"** section in `docs/example.md`. The Pydantic section shows the three patterns from §3 (validate and serialize with `TypeAdapter`, fill an app model with `from_attributes=True`, validate in `__post_init__` for line-numbered `ParseError`s). It runs as a test like the rest of the example, with Pydantic added as a **dev-only** dependency (`uv add --dev pydantic`). punchcard itself has no extras and no runtime dependencies.
+   README links are absolute and point at `main`, not at a release tag. Trade-off, accepted: an old release's PyPI page links to the current docs.
+   **Release is the owner's step, after the merge:** `uv version --bump minor` (0.0.1 → 0.1.0), commit and push, then follow `RELEASING.md` (TestPyPI dry run, then a GitHub release tagged `v0.1.0`). Agents do not bump the version or create releases.
 
 Each milestone should merge with CI green: `uv run pytest`, `uv run mypy`, `uv run ruff check .`, and `uv run ruff format --check .`.
 
