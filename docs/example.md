@@ -12,6 +12,29 @@ Every code block on this page runs, in order, as part of the test suite
 (`tests/test_docs.py`). If the library changes and an example stops being true,
 the tests fail.
 
+## Contents
+
+**Fixed-width: a payments file**
+
+1. [Describe the record](#1-describe-the-record)
+2. [Format and parse one line](#2-format-and-parse-one-line)
+3. [Write a file, read it back](#3-write-a-file-read-it-back)
+4. [Blank fields and `None`](#4-blank-fields-and-none)
+5. [Errors tell you exactly where](#5-errors-tell-you-exactly-where)
+6. [Inspect the layout](#6-inspect-the-layout)
+7. [Mistakes are caught at definition time](#7-mistakes-are-caught-at-definition-time)
+8. [Text round-trip limits](#8-text-round-trip-limits)
+
+**Delimited: a customer file**
+
+9. [Delimited files](#9-delimited-files): [Headers](#headers), [Errors](#errors),
+   [Layout options](#layout-options)
+
+**Reference**
+
+10. [Types](#10-types)
+- [What's not here yet](#whats-not-here-yet)
+
 ## 1. Describe the record
 
 A vendor spec says the payments file has 60-character lines:
