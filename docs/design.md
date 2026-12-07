@@ -107,7 +107,7 @@ Field(
     true_values: tuple[str, ...] = ("Y", "1", "T", "TRUE"),   # bool only, case-insensitive
     false_values: tuple[str, ...] = ("N", "0", "F", "FALSE"),
     null_values: tuple[str, ...] = ("",),   # after stripping; Optional fields only: maps to None
-    strip: bool = True,            # Fixed: strip pad chars on the padded side only; Delimited: whitespace
+    strip: bool = True,            # Fixed: strip pad chars on the padded side only; Delimited: surrounding whitespace, quoted values too
     const: bool = False,           # value must equal the dataclass default, on read and on write
     converter: Converter | None = None,  # custom; overrides built-in conversion
 )
@@ -119,6 +119,7 @@ Rules:
 - Positional `Field(1, 1)` means `start=1, end=1`.
 - **Stripping (Fixed):** only the padded side is stripped: trailing pad for left-aligned fields, leading pad for right-aligned ones. Leading spaces in left-aligned text survive, which round trips need.
 - **Pad characters at the padded edge of text are lost.** `"ab "` in a left-aligned field reads back as `"ab"` (likewise leading pad in right-aligned text). That's inherent to fixed-width files; user docs must say so, and round-trip tests must not generate such values. Set `strip=False` to keep the raw text.
+- **Stripping (Delimited):** surrounding whitespace is stripped from every value, **quoted ones included**: `csv` removes the quotes before punchcard sees the value, so it can't tell them apart. `" Ann "` and `"  Ann  "` both read as `"Ann"`. Data where surrounding whitespace matters needs `strip=False`; say so in user docs.
 - **A `str` field with a non-space `pad` must set `strip=False`**, otherwise `SchemaError`. Stripping a pad like `"0"` deletes real data: `"0012"` zero-padded to `"000012"` would read back as `"12"`. Numeric fields are unaffected (`"000012"` is still 12).
 
 ### 5.3 Layouts
@@ -144,6 +145,27 @@ Delimited(
 
 `Delimited` should be implemented on top of the standard `csv` module (a custom `csv.Dialect` built from these options). Do not write a hand-rolled quote parser.
 
+**Delimited rules** (settled in milestone 2):
+
+- **Options are validated in `Delimited.__post_init__`** (a `SchemaError`, not a `csv` error on first use): `sep` is one character, not a line break, and differs from `quotechar` and `escapechar`; `quotechar` and `escapechar` differ; enum-like options have valid values. **`quotechar=None` requires `quoting="none"`**: it does not switch `quoting` for you, because one option silently changing another is surprising.
+- **Columns:** a field's column is its position in the class. `Field(column=...)` only sets the header name. `parse`, `format` and `write` always use class order; only `read` with a header can map columns by name.
+- **Column names** must be non-empty, have no surrounding spaces, and be unique. They must also be writable as a header: with `quoting="none"` and no `escapechar`, a name containing `sep`, `quotechar` or a line break is a `SchemaError` at class definition.
+- **Header row (`header=True`):** `write` emits it even when there are no records, and its return count excludes it. `read` treats the first non-empty row as the header; an empty file yields no records. A leading byte-order mark (`\ufeff`) on the first header cell is removed whatever the source, so caller-opened files with a BOM still match.
+- **`header_match`:**
+  - `"names"` (default): header cells are stripped and matched case-sensitively, in any order. A duplicate header name is a `ParseError`. A field whose column is missing from the header uses its dataclass default; with no default it's a `ParseError`. Unknown header columns are an error unless `extra_columns="ignore"`.
+  - `"exact"`: the header must be exactly the field columns, in class order. `extra_columns` does not loosen the header check.
+  - `"ignore"`: the first row is skipped unread; columns are positional.
+- **Cell counts:** a row with fewer cells than expected is always a `ParseError` (rows are never padded). More cells are an error unless `extra_columns="ignore"`.
+- **Quoting:**
+  - `read` never uses `QUOTE_NONNUMERIC` (or `QUOTE_ALL`): `csv` would turn unquoted values into floats and lose `Decimal` precision. Reads use `QUOTE_MINIMAL`, or `QUOTE_NONE` for `quoting="none"`.
+  - `quoting="nonnumeric"` on write leaves `int` and `Decimal` values unquoted, written exactly as formatted, never through `float`.
+  - With an `escapechar`, quotes are escaped instead of doubled (`doublequote=False`).
+  - `csv` runs with `strict=True`: malformed quoting is a `ParseError` (`malformed line: ...`), never a guess.
+  - With `quoting="none"` and no `escapechar`, a value containing `sep`, `quotechar` or a line break is a `FormatError`.
+- **Multi-line values:** quoted values may contain line breaks, on read and write. Errors report the record's first physical line number and its full raw text.
+- **A one-column record with an empty value** is written as `""`, so it reads back instead of being skipped as an empty line. With `quoting="none"` it can't be written: `FormatError`.
+- **`skip_blank=False`:** an empty line is a row with one empty cell, read like any other row (usually a cell-count error).
+
 ### 5.4 Reading
 
 ```python
@@ -158,8 +180,10 @@ Customer.parse(line: str, *, line_no: int | None = None) -> Customer
       first = next(rows)
   ```
 - Line endings (`\n`, `\r\n`, `\r`) are stripped before parsing a fixed-width line. Delimited parsing uses `newline=""` as the `csv` module requires.
-- Empty lines: skipped by default (`skip_blank=True`). Only lines that are **empty after removing the line ending** are skipped. A line of spaces is data: a record whose fields are all `None` or blank is written that way, and must read back. Line numbers in errors still count every physical line.
-- The default read encoding is **`utf-8-sig`**, so a leading byte-order mark (common from Windows tools) is ignored. It reads BOM-less UTF-8 identically. `write` defaults to plain `utf-8` (no BOM). The BOM is only handled when punchcard opens the file from a path; a caller-supplied file uses whatever encoding the caller opened it with.
+- Empty lines: skipped by default (`skip_blank=True`). Only lines that are **empty after removing the line ending** are skipped. Line numbers in errors still count every physical line.
+  - **Fixed:** a line of spaces is a record. A record whose fields are all `None` or blank is written that way, and must read back.
+  - **Delimited:** a line of spaces is a one-cell row. Empty values are written as empty cells (`||`), or as `""` for a one-column record, never as spaces, so no record is written as an empty line.
+- The default read encoding is **`utf-8-sig`**, so a leading byte-order mark (common from Windows tools) is ignored. It reads BOM-less UTF-8 identically. `write` defaults to plain `utf-8` (no BOM). The BOM is only handled when punchcard opens the file from a path; a caller-supplied file uses whatever encoding the caller opened it with (except that a Delimited header's leading BOM is always removed, §5.3).
 
 ### 5.5 Writing
 
@@ -178,7 +202,7 @@ Customer.format(obj: Customer) -> str   # single line, no terminator
 from punchcard import MultiRecord
 
 ach = MultiRecord(
-    discriminator=Field(1, 1),  # Fixed: position; Delimited: Field(column=...) or index=0
+    discriminator=Field(1, 1),  # Fixed: Field(start, end); Delimited: a 1-based column number, e.g. 1
     types={"1": FileHeader, "5": BatchHeader, "6": Detail, "8": BatchControl, "9": FileControl},
     on_unknown="error",  # or "skip" | "raw" (yields RawLine(line_no, text))
 )
@@ -194,6 +218,8 @@ ach.write("out.ach", records)  # dispatches by type(obj)
 ```
 
 - Every class in `types` must share the same layout kind (all `Fixed` or all `Delimited`). Fixed lengths may differ only if each class declares its own `length`.
+- **Discriminator:** for Fixed types, `Field(start, end)`. For Delimited types, a plain `int`: the **1-based column number**, matching `column_index` in errors. Any other combination is a `SchemaError`.
+- **No headers:** a file with several record types has no single header row, so a Delimited type with `header=True` is a `SchemaError` in `MultiRecord`. All Delimited types must share the same `sep`, `quotechar`, `escapechar` and `quoting`, so every line splits the same way.
 - The discriminator value is read raw (stripped) and looked up in `types`. That class then parses the full line.
 - On write, each object is formatted by its own class. A type not in `types` raises `FormatError`.
 - **Out of scope for v1:** structural validation (e.g. "trailer must follow details"), and grouping records into nested batches. Note both as v2 ideas.
@@ -273,8 +299,8 @@ The `errors=` option on `read`:
 
 `SchemaError` if any of these hold:
 
-- **Fixed:** any field missing `start`/`end`; `start < 1`; `end < start`; two fields' ranges **overlap**; `max(end) > length` when `length` is set; `pad`/`fill` not exactly one character.
-- **Delimited:** any field has `start`/`end`/`align`/`pad`; duplicate `column` names.
+- **Fixed:** any field missing `start`/`end`; `start < 1`; `end < start`; two fields' ranges **overlap**; `max(end) > length` when `length` is set; `pad`/`fill` not exactly one character; `column` on a Fixed field.
+- **Delimited:** any field has `start`/`end`/`align`/`pad`; an empty, space-padded or duplicate `column` name; a column name that can't be written as a header (§5.3); invalid `Delimited` options (§5.3).
 - `const=True` on a field with no default.
 - `implied_decimals > 0` on any type other than `Decimal` (including `int` and `float`).
 - `fmt` on a non-temporal type.
@@ -300,6 +326,7 @@ punchcard/
   LICENSE                   # MIT
   docs/
     design.md               # this document; further docs go here, lowercase names
+    example.md              # worked example, run by the test suite
   .github/workflows/        # ci.yml (tests on 3.12–3.14, lint, mypy); publish.yml (PyPI/TestPyPI)
   logo/                     # punchcard-logo.svg + make_logo.py (regenerates the SVG)
   .vscode/                  # shared editor settings: ruff format-on-save, pytest, mypy
@@ -307,8 +334,11 @@ punchcard/
     __init__.py             # public re-exports only
     py.typed
     fields.py               # Field, field metadata extraction
-    layouts.py              # Fixed, Delimited
-    record.py               # Record base class, schema_of, compiled Schema
+    layouts.py              # Fixed, Delimited (options + csv dialects)
+    record.py               # Record base class, schema_of, compile dispatch
+    schema.py               # Schema base class; null, default and const rules shared by layouts
+    fixed.py                # fixed-width schema: compile, parse, format
+    delimited.py            # delimited schema: compile, parse, format, headers
     multirecord.py          # MultiRecord, RawLine
     converters/
       __init__.py           # registry + type -> converter resolution
@@ -368,7 +398,7 @@ uv add --optional pydantic pydantic
 
 - **Round-trip property tests (Hypothesis):** for generated instances of representative record classes, `parse(format(obj)) == obj`. For generated valid lines, `format(parse(line)) == line`. Keep generated dates within years 1000–9999 for `%Y` formats (§6).
 - Every row of the §6 conversion table has read and write tests, including null, overflow, and sign cases.
-- Regression tests: a malformed date such as `"2024111"` with `%Y%m%d` and a non-extended ISO date are `ParseError`s; a file containing a record whose line is all spaces reads back with the same record count it was written with; a UTF-8 file with a BOM reads correctly.
+- Regression tests: a malformed date such as `"2024111"` with `%Y%m%d` and a non-extended ISO date are `ParseError`s; a file containing a record whose line is all spaces reads back with the same record count it was written with; a UTF-8 file with a BOM reads correctly; a Delimited header with a leading BOM matches even from a caller-opened file; an unwritable header name is a `SchemaError` at class definition.
 - Null handling (§6): blank Optional field → `None`; blank required `str` → `""`; blank required non-`str` → default if present, else `ParseError`; a value in `null_values` on a required `str` is read literally.
 - Overpunch: all 20 sign characters, both directions.
 - Every §8 validation rule has a test that asserts `SchemaError` and checks its message.
