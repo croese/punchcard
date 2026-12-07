@@ -27,7 +27,7 @@ Target users are application developers who work with bank, payroll, insurance, 
 - Schema inference from sample files.
 - COBOL copybook import (candidate for v2).
 - Binary / packed-decimal (COMP-3) fields (candidate for v2).
-- Pydantic / attrs integration (optional adapter in milestone 4, never a core dependency).
+- A Pydantic or attrs adapter. Records are standard dataclasses, so Pydantic already works with them unchanged: `TypeAdapter(Record)` validates and serializes them, `Model.model_validate(record, from_attributes=True)` fills an app's own model, and a model called in `__post_init__` turns validation failures into `ParseError`s with line numbers (§7). Milestone 4 documents these patterns instead (§11). Records declared as Pydantic models are a v2 idea (§13.1).
 - Async I/O.
 
 ## 4. Locked decisions
@@ -384,11 +384,6 @@ The project is managed **entirely with [uv](https://docs.astral.sh/uv/)**. Do no
 
 **Already done:** the repo was scaffolded with `uv init --lib` and targets Python 3.12. It has the `src/` layout, `py.typed`, the `uv_build` backend, and `dependencies = []`. The dev dependency group (`pytest`, `pytest-cov`, `hypothesis`, `mypy`, `ruff`) and the tool config in `pyproject.toml` are also in place. Start with `uv sync`. Add further dev tools with `uv add --dev <pkg>`.
 
-**Optional extras** (milestone 4):
-```bash
-uv add --optional pydantic pydantic
-```
-
 **Everyday commands:**
 
 | Task | Command |
@@ -430,7 +425,7 @@ uv add --optional pydantic pydantic
 1. **Core fixed-width:** `Field`, `Fixed`, `Record`, `schema_of`, schema validation, str/int/Decimal/date converters, `parse`/`format`/`read`/`write`, errors with `errors="raise"`.
 2. **Delimited:** `Delimited` layout, header handling, quoting via `csv`.
 3. **Completeness:** remaining converters (bool, enum, Literal, float, time, datetime, signs, overpunch), custom converters, `errors="skip"|"collect"`, `MultiRecord`.
-4. **Polish:** README with a NACHA-style worked example (logo from `logo/punchcard-logo.svg` at the top), docs for every option, optional `punchcard.pydantic` adapter behind an extra (`pip install pypunchcard[pydantic]` for users), and the first PyPI release.
+4. **Polish:** README with a NACHA-style worked example (logo from `logo/punchcard-logo.svg` at the top), docs for every option, a **"Using with Pydantic"** section in `docs/example.md`, and the first PyPI release. The Pydantic section shows the three patterns from §3 (validate and serialize with `TypeAdapter`, fill an app model with `from_attributes=True`, validate in `__post_init__` for line-numbered `ParseError`s). It runs as a test like the rest of the example, with Pydantic added as a **dev-only** dependency (`uv add --dev pydantic`). punchcard itself has no extras and no runtime dependencies.
 
 Each milestone should merge with CI green: `uv run pytest`, `uv run mypy`, `uv run ruff check .`, and `uv run ruff format --check .`.
 
@@ -466,4 +461,5 @@ Not in v1. Record them here as they come up.
 - **Shared `Field` options through a type alias:** let `type Cents = Annotated[Decimal, Field(implied_decimals=2, align="right", pad="0")]` combine with a field's own `Field(18, 27)`, the field's options winning. Today two `Field`s in one annotation are a `SchemaError`. Workaround now: a helper function that returns a `Field`, e.g. `def cents(start, end): return Field(start, end, implied_decimals=2, align="right", pad="0")`.
 - **ISO timestamps with `Z`:** accept `Z` as a UTC offset under the strict check, which needs a way to say which form to write back (e.g. a `Field` option).
 - **`MultiRecord` type-parameter default:** `class MultiRecord[T: Record = Record]`, once Python 3.13 is the minimum, so the annotation becomes optional (§5.6).
+- **Records as Pydantic models:** declaring a record by subclassing a Pydantic `BaseModel` instead of a dataclass, for apps built around Pydantic. A second way to define records, so only if users ask for it; v1 documents how Pydantic already works with dataclass records (§3).
 - **`MultiRecord` structure:** validating record order (e.g. "trailer must follow details") and grouping records into nested batches.
