@@ -61,21 +61,6 @@ Pending items. Remove each one once it's done.
   usually after weeks or months. If it's granted, publishing under both names
   is possible, but keep `pypunchcard` working for existing users.
 
-- **Delete the placeholder test.** `tests/test_package.py` only exists so CI
-  has something to run. Remove it once milestone 1 adds real tests.
-
-- **Make README links absolute.** PyPI shows `README.md` as the package page
-  (`readme = "README.md"` in `pyproject.toml`), but relative links only work
-  on GitHub. On PyPI they break. The README has two today: the logo
-  (`logo/punchcard-logo.svg`) and `docs/design.md`. Use
-  `https://raw.githubusercontent.com/croese/punchcard/main/logo/punchcard-logo.svg`
-  for the image and `https://github.com/croese/punchcard/blob/main/docs/design.md`
-  for the link. Linking to a release tag (`/blob/v0.1.0/...`) instead of
-  `main` keeps an old release's page matching that release.
-
-- **Update the classifier.** Change `Development Status :: 1 - Planning` to
-  `3 - Alpha` once milestone 1 ships.
-
 ## Making a release
 
 1. Bump the version with `uv version --bump patch|minor|major` (this updates

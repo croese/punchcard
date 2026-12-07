@@ -1,12 +1,10 @@
 # punchcard by example
 
-A worked example of everything punchcard supports so far. It follows one
-fixed-width payments file from definition to reading, writing and error handling,
-then a pipe-delimited customer file with a header row.
-
-**Status:** milestone 3: fixed-width and delimited records, every built-in type,
-signed numbers, custom converters, skipping bad lines, and files that mix record
-types. See [What's not here yet](#whats-not-here-yet).
+A worked example of what punchcard does. It follows one fixed-width payments file
+from definition to reading, writing and error handling, then a pipe-delimited
+customer file with a header row. Along the way it covers every built-in type,
+signed numbers, custom converters, skipping bad lines, files that mix record types,
+and using records with Pydantic. Every option is listed in the [reference](reference.md).
 
 Every code block on this page runs, in order, as part of the test suite
 (`tests/test_docs.py`). If the library changes and an example stops being true,
@@ -37,11 +35,12 @@ the tests fail.
 12. [Custom converters](#12-custom-converters)
 13. [Bad lines: skip or collect](#13-bad-lines-skip-or-collect)
 14. [Files with several record types](#14-files-with-several-record-types)
+15. [Using with Pydantic](#15-using-with-pydantic)
 
 **Reference**
 
-15. [Types](#15-types)
-- [What's not here yet](#whats-not-here-yet)
+16. [Types](#16-types)
+- [Where next](#where-next)
 
 ## 1. Describe the record
 
@@ -877,7 +876,121 @@ fields are written once. A type alias can't carry them yet: an alias such as
 `Annotated[Decimal, Field(implied_decimals=2)]` combined with a field's own
 `Field(8, 17)` would be two `Field`s in one annotation, which is a `SchemaError`.
 
-## 15. Types
+## 15. Using with Pydantic
+
+punchcard has no Pydantic adapter because it doesn't need one. Records are standard
+dataclasses, and Pydantic works with dataclasses as they are. Three patterns cover
+most needs. (Pydantic is not a dependency of punchcard; install it yourself.)
+
+### Validate, serialize and describe records
+
+`TypeAdapter` turns a record class into a Pydantic validator and serializer. Use it
+to build records from JSON or a dict, for example from an API, to dump them to JSON,
+or to publish a JSON Schema:
+
+```python
+from pydantic import TypeAdapter, ValidationError
+
+payments = TypeAdapter(Payment)
+
+from_api = payments.validate_python(
+    {"account": "1234567890", "amount": "1250.00", "paid_on": "2026-12-06", "name": "Acme Payroll"}
+)
+assert from_api == payment
+assert payments.dump_json(payment) == (
+    b'{"record_type":"6","account":"1234567890","amount":"1250.00",'
+    b'"paid_on":"2026-12-06","name":"Acme Payroll","memo":null}'
+)
+assert payments.json_schema()["required"] == ["account", "amount", "paid_on", "name"]
+
+try:
+    payments.validate_python(
+        {"account": "1", "amount": "lots", "paid_on": "2026-12-06", "name": "A"}
+    )
+except ValidationError as error:
+    assert error.errors()[0]["loc"] == ("amount",)
+else:
+    raise AssertionError("expected a ValidationError")
+```
+
+Pydantic checks the Python types. punchcard's own options, such as columns, widths
+and `const`, are checked when the record is formatted:
+
+```python
+wrong_type = payments.validate_python({**payments.dump_python(payment), "record_type": "7"})
+try:
+    Payment.format(wrong_type)
+except FormatError as error:
+    assert error.reason == "expected constant '6', got '7'"
+else:
+    raise AssertionError("expected a FormatError")
+```
+
+### Fill your own model from a record
+
+If your application already has a Pydantic model, `from_attributes=True` fills it
+from a record's attributes. Fields the model doesn't declare, such as `record_type`,
+are left out:
+
+```python
+from pydantic import BaseModel
+
+
+class PaymentOut(BaseModel):
+    account: str
+    amount: Decimal
+    name: str
+
+
+out = PaymentOut.model_validate(payment, from_attributes=True)
+assert out == PaymentOut(account="1234567890", amount=Decimal("1250.00"), name="Acme Payroll")
+```
+
+### Validate while reading
+
+To enforce rules beyond the types, such as a pattern or a range, call a Pydantic
+model in the record's `__post_init__`. Pydantic's `ValidationError` is a
+`ValueError`, so punchcard reports it like any other rejected value
+([section 5](#5-errors-tell-you-exactly-where)): as a `ParseError` with the line
+number. With `errors="skip"` or `"collect"`, those lines are set aside like other bad
+lines.
+
+```python
+from pydantic import Field as Rule
+
+
+class AccountRules(BaseModel):
+    account: Annotated[str, Rule(pattern=r"^[0-9]{10}$")]
+    amount: Annotated[Decimal, Rule(gt=0)]
+
+
+class CheckedPayment(Record, layout=Fixed(length=60), kw_only=True):
+    record_type: Annotated[str, Field(1, 1, const=True)] = "6"
+    account: Annotated[str, Field(2, 11)]
+    amount: Annotated[Decimal, Field(12, 21, implied_decimals=2, pad="0")]
+    paid_on: Annotated[date, Field(22, 29, fmt="%Y%m%d")]
+    name: Annotated[str, Field(32, 51)]
+    memo: Annotated[str | None, Field(52, 60)] = None
+
+    def __post_init__(self) -> None:
+        AccountRules(account=self.account, amount=self.amount)
+
+
+free = line.replace("0000125000", "0000000000")  # an amount of 0.00
+assert CheckedPayment.parse(line).amount == Decimal("1250.00")
+try:
+    CheckedPayment.parse(free, line_no=3)
+except ParseError as error:
+    assert error.line_no == 3
+    assert "Input should be greater than 0" in error.reason
+else:
+    raise AssertionError("expected a ParseError")
+```
+
+`pydantic.Field` is imported as `Rule` here so it doesn't clash with punchcard's
+`Field`.
+
+## 16. Types
 
 | Annotation | Read | Write | Options |
 |---|---|---|---|
@@ -897,10 +1010,9 @@ Any of these can be made optional with `| None`. With `%Y` in `fmt`, years must 
 1000–9999. ISO timestamps with `Z` for UTC need a converter for now
 ([section 12](#12-custom-converters)).
 
-## What's not here yet
+## Where next
 
-| Coming in | What |
-|---|---|
-| Milestone 4 | Full option reference, the optional pydantic adapter, and the first PyPI release |
-
-The full plan is in [design.md](design.md).
+- [reference.md](reference.md) lists every option of `Field`, `Fixed`, `Delimited`,
+  `read`, `write` and `MultiRecord`, with its default.
+- [design.md](design.md) is the full design, including ideas for later versions
+  (section 13.1).
